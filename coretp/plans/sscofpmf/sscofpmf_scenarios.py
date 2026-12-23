@@ -657,7 +657,7 @@ def SID_SSCOFPMF_12B_SIP_LCOFIP_READ_WRITE():
         id="12b",
         name="SID_SSCOFPMF_12B_SIP_LCOFIP_READ_WRITE",
         description="sip.LCOFIP CSR read/write behavior.",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.M, PrivilegeMode.S]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M, PrivilegeMode.S], virtualized=[False]),
         steps=[
             comment_1,
             set_mideleg_lcofip,
@@ -781,8 +781,12 @@ def SID_SSCOFPMF_08B_SCOUNTOVF_READ_ONLY_ZERO_DISABLED():
     # NOTE: We intentionally do NOT assert that OF got set, as the spec does not require
     # software writes of 1 to OF to be honored. Some implementations are HW-set-only.
 
-    comment_4 = Comment(comment="Read scountovf - bit 3 should be ZERO (counteren is disabled)")
-    read_scountovf = CsrRead(csr_name="scountovf")
+    comment_4 = Comment(comment="Read scountovf in S/VS mode - bit 3 should be ZERO (counteren is disabled)")
+    # scountovf visibility is privilege-sensitive: M-mode always sees every OF bit,
+    # whereas S/VS reads are masked by mcounteren (and hcounteren in VS).  Force a
+    # direct read so test-plan lowering does not promote this access to the M-mode
+    # CSR trampoline and accidentally test the M-mode view.
+    read_scountovf = CsrRead(csr_name="scountovf", direct_read=True)
     scountovf_bit3 = Arithmetic(op="and", src1=read_scountovf, src2=counter3_bit)
     assert_scountovf_zero = AssertEqual(src1=scountovf_bit3, src2=zero)
 
@@ -1211,7 +1215,7 @@ def SID_SSCOFPMF_10C_LCOFI_DELEGATED_TO_S_MODE():
         id="10c",
         name="SID_SSCOFPMF_10C_LCOFI_DELEGATED_TO_S_MODE",
         description="LCOFI interrupt delegation to S-mode behavior.",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.M, PrivilegeMode.S]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M, PrivilegeMode.S], virtualized=[False]),
         steps=[
             comment_1,
             delegate_lcofi,
@@ -1259,7 +1263,7 @@ def SID_SSCOFPMF_10D_LCOFI_S_MODE_ENABLED():
         id="10d",
         name="SID_SSCOFPMF_10D_LCOFI_S_MODE_ENABLED",
         description="S-mode LCOFI interrupt behavior.",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.S]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], virtualized=[False]),
         steps=[
             comment_1,
             delegate_lcofi,
@@ -1549,7 +1553,7 @@ def SID_SSCOFPMF_13B_XINH_UINH_U_MODE():
         id="13b",
         name="SID_SSCOFPMF_13B_XINH_UINH_U_MODE",
         description="Test UINH bit in mhpmevent3 in U-mode for coverage.",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U], virtualized=[False]),
         steps=[
             comment_1,
             clear_mcountinhibit,

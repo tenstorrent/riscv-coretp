@@ -5,13 +5,9 @@ from coretp import TestPlan, TestScenario, TestEnvCfg
 from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause
 from coretp.step import (
     TestStep,
-    Memory,
-    Load,
-    Store,
     CodePage,
     Arithmetic,
     LoadImmediateStep,
-    LoadAddressStep,
     CsrWrite,
     CsrRead,
     AssertException,
@@ -736,4 +732,42 @@ def SID_ZICSR_20():
         description="CSRRW/CSRRS/CSRRC/CSRRWI/CSRRSI/CSRRCI on fcsr with assertions (lower 8 bits only)",
         env=TestEnvCfg(),
         steps=steps,
+    )
+
+
+@zicsr_scenario
+def SID_ZICSR_21():
+    """
+    CSRRW/CSRRS to satp with an unsupported MODE still write rd.
+
+    A satp write with an unsupported MODE has no effect (norm:satp-mode_op_unsupported), but the CSR
+    instruction still reads the old value into rd. csrrw writes MODE = 1 (reserved); csrrs sets
+    MODE bits 62:60, which makes any of Bare/Sv39/Sv48/Sv57 a reserved MODE. With V=1 this is vsatp.
+    """
+    old_satp = CsrRead(csr_name="satp", direct_read=True)
+    mode_1 = LoadImmediateStep(imm=1 << 60)
+    csrrw = CsrDirectAccess(op="csrrw", csr_name="satp", src1=mode_1)
+    satp_after_csrrw = CsrRead(csr_name="satp", direct_read=True)
+    mode_bits = LoadImmediateStep(imm=7 << 60)
+    csrrs = CsrDirectAccess(op="csrrs", csr_name="satp", src1=mode_bits)
+    satp_after_csrrs = CsrRead(csr_name="satp", direct_read=True)
+
+    return TestScenario.from_steps(
+        id="21",
+        name="SID_ZICSR_21",
+        description="csrrw/csrrs to satp with an unsupported MODE: write ignored, rd gets the old satp",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57]),
+        steps=[
+            old_satp,
+            mode_1,
+            csrrw,
+            AssertEqual(src1=csrrw, src2=old_satp),
+            satp_after_csrrw,
+            AssertEqual(src1=satp_after_csrrw, src2=old_satp),
+            mode_bits,
+            csrrs,
+            AssertEqual(src1=csrrs, src2=old_satp),
+            satp_after_csrrs,
+            AssertEqual(src1=satp_after_csrrs, src2=old_satp),
+        ],
     )

@@ -3,7 +3,7 @@
 
 from coretp import TestScenario, TestEnvCfg
 from coretp.rv_enums import PrivilegeMode, ExceptionCause
-from coretp.step import AssertNotEqual, AssignRandomEventToCounter, CsrWrite, CsrRead, AssertException, Comment, Arithmetic, Directive, LoadImmediateStep
+from coretp.step import AssertNotEqual, AssertReadChanges, AssignRandomEventToCounter, CsrWrite, CsrRead, AssertException, Comment, Arithmetic, Directive, LoadImmediateStep
 
 from . import zicntr_zihpm_sscounterenw_scenario
 
@@ -691,16 +691,13 @@ def SID_XCOUNTEREN_07():
     rdtime = Arithmetic(op="rdtime")
     for _ in range(30):
         random_adds.append(Arithmetic(op="add"))
-    rdtime_2 = Arithmetic(op="rdtime")
-    delta = Arithmetic(op="sub", src1=rdtime_2, src2=rdtime)
-    zero = LoadImmediateStep(imm=0)
-    non_zero = AssertNotEqual(src1=delta, src2=zero)
+    rdtime_changes = AssertReadChanges(src=rdtime, op="rdtime")
     return TestScenario.from_steps(
         id="19",
         name="SID_XCOUNTEREN_07",
         description=description,
         env=TestEnvCfg(virtualized=[False]),
-        steps=[enable_time, enable_time_s, clear_mcountinhibit_time, rdtime] + random_adds + [rdtime_2, delta, zero, non_zero],
+        steps=[enable_time, enable_time_s, clear_mcountinhibit_time, rdtime] + random_adds + [rdtime_changes],
     )
 
 
@@ -998,16 +995,13 @@ def SID_XCOUNTEREN_07_VS():
     rdtime = Arithmetic(op="rdtime")
     for _ in range(30):
         random_adds.append(Arithmetic(op="add"))
-    rdtime_2 = Arithmetic(op="rdtime")
-    delta = Arithmetic(op="sub", src1=rdtime_2, src2=rdtime)
-    zero = LoadImmediateStep(imm=0)
-    non_zero = AssertNotEqual(src1=delta, src2=zero)
+    rdtime_changes = AssertReadChanges(src=rdtime, op="rdtime")
     return TestScenario.from_steps(
         id="30",
         name="SID_XCOUNTEREN_07_VS",
         description=description,
         env=TestEnvCfg(priv_modes=[PrivilegeMode.S], virtualized=[True]),
-        steps=[enable_time, enable_hcounteren, enable_time_s, clear_mcountinhibit_time, rdtime] + random_adds + [rdtime_2, delta, zero, non_zero],
+        steps=[enable_time, enable_hcounteren, enable_time_s, clear_mcountinhibit_time, rdtime] + random_adds + [rdtime_changes],
     )
 
 
@@ -1029,16 +1023,13 @@ def SID_XCOUNTEREN_07_VU():
     rdtime = Arithmetic(op="rdtime")
     for _ in range(30):
         random_adds.append(Arithmetic(op="add"))
-    rdtime_2 = Arithmetic(op="rdtime")
-    delta = Arithmetic(op="sub", src1=rdtime_2, src2=rdtime)
-    zero = LoadImmediateStep(imm=0)
-    non_zero = AssertNotEqual(src1=delta, src2=zero)
+    rdtime_changes = AssertReadChanges(src=rdtime, op="rdtime")
     return TestScenario.from_steps(
         id="31",
         name="SID_XCOUNTEREN_07_VU",
         description=description,
         env=TestEnvCfg(priv_modes=[PrivilegeMode.U], virtualized=[True]),
-        steps=[enable_time, enable_hcounteren, enable_time_s, clear_mcountinhibit_time, rdtime] + random_adds + [rdtime_2, delta, zero, non_zero],
+        steps=[enable_time, enable_hcounteren, enable_time_s, clear_mcountinhibit_time, rdtime] + random_adds + [rdtime_changes],
     )
 
 

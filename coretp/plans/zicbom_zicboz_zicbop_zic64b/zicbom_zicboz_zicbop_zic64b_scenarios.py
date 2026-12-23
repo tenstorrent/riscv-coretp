@@ -23,6 +23,7 @@ def SID_ZICBO_001():
 
     comment_2 = Comment(comment="Configure menvcfg.CBIE = 00")
     comment_3 = Comment(comment="Clear CBIE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x30)
     menvcfg_write = CsrWrite(csr_name="menvcfg", clear_mask=0x30)
 
     comment_4 = Comment(comment="Execute cbo.inval instruction")
@@ -35,12 +36,13 @@ def SID_ZICBO_001():
         id="1",
         name="SID_ZICBO_001",
         description="Cover cbo.inval when menvcfg.CBIE = 00 from all lower privilege modes",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U, PrivilegeMode.S]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U, PrivilegeMode.S], virtualized=[False]),
         steps=[
             comment_1,
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             menvcfg_write,
             comment_4,
             comment_5,
@@ -63,6 +65,7 @@ def SID_ZICBO_002():
 
     comment_2 = Comment(comment="Configure senvcfg.CBIE = 00")
     comment_3 = Comment(comment="Clear CBIE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x30)
     senvcfg_write = CsrWrite(csr_name="senvcfg", clear_mask=0x30)
 
     comment_4 = Comment(comment="Execute cbo.inval instruction")
@@ -75,12 +78,13 @@ def SID_ZICBO_002():
         id="2",
         name="SID_ZICBO_002",
         description="Cover cbo.inval when senvcfg.CBIE = 00 from U-mode",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U], virtualized=[False]),
         steps=[
             comment_1,
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             senvcfg_write,
             comment_4,
             comment_5,
@@ -103,6 +107,7 @@ def SID_ZICBO_003():
 
     comment_2 = Comment(comment="Configure menvcfg.CBCFE = 00")
     comment_3 = Comment(comment="Clear CBCFE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x40)
     menvcfg_write = CsrWrite(csr_name="menvcfg", clear_mask=0x40)
 
     comment_4 = Comment(comment="Execute cbo.clean instruction")
@@ -118,12 +123,13 @@ def SID_ZICBO_003():
         id="3",
         name="SID_ZICBO_003",
         description="Cover cbo.clean, cbo.flush when menvcfg.CBCFE = 00 from all lower privilege modes",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U, PrivilegeMode.S]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U, PrivilegeMode.S], virtualized=[False]),
         steps=[
             comment_1,
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             menvcfg_write,
             comment_4,
             comment_5,
@@ -148,6 +154,7 @@ def SID_ZICBO_004():
 
     comment_2 = Comment(comment="Configure senvcfg.CBCFE = 00")
     comment_3 = Comment(comment="Clear CBCFE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x40)
     senvcfg_write = CsrWrite(csr_name="senvcfg", clear_mask=0x40)
 
     comment_4 = Comment(comment="Execute cbo.clean and cbo.flush instructions")
@@ -162,12 +169,13 @@ def SID_ZICBO_004():
         id="4",
         name="SID_ZICBO_004",
         description="Cover cbo.clean, cbo.flush when senvcfg.CBCFE = 00 from U-mode",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U], virtualized=[False]),
         steps=[
             comment_1,
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             senvcfg_write,
             comment_4,
             comment_5,
@@ -191,6 +199,7 @@ def SID_ZICBO_005():
 
     comment_2 = Comment(comment="Configure menvcfg.CBZE = 00")
     comment_3 = Comment(comment="Clear CBZE bit")
+    env_cfg_write = EnableEnvCfg(mask=0x80)
     menvcfg_write = CsrWrite(csr_name="menvcfg", clear_mask=0x80)
 
     comment_4 = Comment(comment="Execute cbo.zero instruction")
@@ -203,12 +212,13 @@ def SID_ZICBO_005():
         id="5",
         name="SID_ZICBO_005",
         description="Cover cbo.zero when menvcfg.CBZE = 00 from all lower privilege modes",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U, PrivilegeMode.S]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U, PrivilegeMode.S], virtualized=[False]),
         steps=[
             comment_1,
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             menvcfg_write,
             comment_4,
             comment_5,
@@ -231,6 +241,7 @@ def SID_ZICBO_006():
 
     comment_2 = Comment(comment="Configure senvcfg.CBZE = 00")
     comment_3 = Comment(comment="Clear CBZE bit")
+    env_cfg_write = EnableEnvCfg(mask=0x80)
     senvcfg_write = CsrWrite(csr_name="senvcfg", clear_mask=0x80)
 
     comment_4 = Comment(comment="Execute cbo.zero instruction")
@@ -243,12 +254,13 @@ def SID_ZICBO_006():
         id="6",
         name="SID_ZICBO_006",
         description="Cover cbo.zero when senvcfg.CBZE = 00 from U-mode",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.U]),
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.U], virtualized=[False]),
         steps=[
             comment_1,
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             senvcfg_write,
             comment_4,
             comment_5,
@@ -271,6 +283,7 @@ def SID_ZICBO_007():
 
     comment_2 = Comment(comment="Configure henvcfg.CBIE = 00")
     comment_3 = Comment(comment="Clear CBIE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x30)
     henvcfg_write = CsrWrite(csr_name="henvcfg", clear_mask=0x30)
 
     comment_4 = Comment(comment="Execute cbo.inval instruction")
@@ -289,6 +302,7 @@ def SID_ZICBO_007():
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             henvcfg_write,
             comment_4,
             comment_5,
@@ -311,6 +325,7 @@ def SID_ZICBO_008():
 
     comment_2 = Comment(comment="Configure henvcfg.CBCFE = 00")
     comment_3 = Comment(comment="Clear CBCFE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x40)
     henvcfg_write = CsrWrite(csr_name="henvcfg", clear_mask=0x40)
 
     comment_4 = Comment(comment="Execute cbo.clean and cbo.flush instructions")
@@ -331,6 +346,7 @@ def SID_ZICBO_008():
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             henvcfg_write,
             comment_4,
             comment_5,
@@ -354,6 +370,7 @@ def SID_ZICBO_009():
 
     comment_2 = Comment(comment="Configure henvcfg.CBZE = 00")
     comment_3 = Comment(comment="Clear CBZE bit")
+    env_cfg_write = EnableEnvCfg(mask=0x80)
     henvcfg_write = CsrWrite(csr_name="henvcfg", clear_mask=0x80)
 
     comment_4 = Comment(comment="Execute cbo.zero instruction")
@@ -372,6 +389,7 @@ def SID_ZICBO_009():
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             henvcfg_write,
             comment_4,
             comment_5,
@@ -394,6 +412,7 @@ def SID_ZICBO_010():
 
     comment_2 = Comment(comment="Configure senvcfg.CBIE = 00")
     comment_3 = Comment(comment="Clear CBIE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x30)
     senvcfg_write = CsrWrite(csr_name="senvcfg", clear_mask=0x30)
 
     comment_4 = Comment(comment="Execute cbo.inval instruction")
@@ -412,6 +431,7 @@ def SID_ZICBO_010():
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             senvcfg_write,
             comment_4,
             comment_5,
@@ -434,6 +454,7 @@ def SID_ZICBO_011():
 
     comment_2 = Comment(comment="Configure senvcfg.CBCFE = 00")
     comment_3 = Comment(comment="Clear CBCFE bits")
+    env_cfg_write = EnableEnvCfg(mask=0x40)
     senvcfg_write = CsrWrite(csr_name="senvcfg", clear_mask=0x40)
 
     comment_4 = Comment(comment="Execute cbo.clean and cbo.flush instructions")
@@ -454,6 +475,7 @@ def SID_ZICBO_011():
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             senvcfg_write,
             comment_4,
             comment_5,
@@ -477,6 +499,7 @@ def SID_ZICBO_012():
 
     comment_2 = Comment(comment="Configure senvcfg.CBZE = 00")
     comment_3 = Comment(comment="Clear CBZE bit")
+    env_cfg_write = EnableEnvCfg(mask=0x80)
     senvcfg_write = CsrWrite(csr_name="senvcfg", clear_mask=0x80)
 
     comment_4 = Comment(comment="Execute cbo.zero instruction")
@@ -495,6 +518,7 @@ def SID_ZICBO_012():
             mem,
             comment_2,
             comment_3,
+            env_cfg_write,
             senvcfg_write,
             comment_4,
             comment_5,
@@ -1279,5 +1303,63 @@ def SID_ZICBO_50_ZIC64B_01():
             assert_not_zero_2,
             load_va_plus_64_3,
             assert_not_zero_3,
+        ],
+    )
+
+
+@zicbom_zicboz_zicbop_zic64b_scenario
+def SID_ZICBO_051():
+    """
+    Another hart's cbo.zero invalidates this hart's LR reservation on the block.
+
+    cbo.zero stores zeros to the whole block (norm:cbo-zero_op); a store from another hart to the
+    reservation set makes the SC fail (Zalrsc). Hart 0 holds lr.d on the block while hart 1 zeroes it.
+    With Zawrs the hart barrier takes an lr.w, which replaces hart 0's reservation, so the SC fails
+    whatever cbo.zero does.
+    """
+    env_cfg_write = EnableEnvCfg(mask=0xF0)
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE)
+    init = Store(op="sd", memory=mem, value=0x1111111111111111, offset=0)
+    sync_init = HartExit(sync=True)
+
+    hart0 = Hart(hart_index=0)
+    lr = MemAccess(op="lr.d", memory=mem)
+    sync_lr = HartExit(sync=True)
+
+    hart1 = Hart(hart_index=1)
+    cbo_zero = MemAccess(op="cbo.zero", memory=mem)
+    sync_zero = HartExit(sync=True)
+
+    hart0_sc = Hart(hart_index=0)
+    zero = LoadImmediateStep(imm=0)
+    sc_value = LoadImmediateStep(imm=0x5C5C5C5C5C5C5C5C)
+    sc = MemAccess(op="sc.d", memory=mem, src2=sc_value)
+    assert_sc_failed = AssertNotEqual(src1=sc, src2=zero)
+    load = Load(op="ld", memory=mem, offset=0)
+    assert_zeroed = AssertEqual(src1=load, src2=zero)
+
+    return TestScenario.from_steps(
+        id="51",
+        name="SID_ZICBO_051",
+        description="cbo.zero by another hart invalidates the LR reservation on its block",
+        env=TestEnvCfg(min_num_harts=2, priv_modes=[PrivilegeMode.M, PrivilegeMode.S], paging_modes=[PagingMode.DISABLED, PagingMode.SV39], virtualized=[False]),
+        steps=[
+            env_cfg_write,
+            mem,
+            init,
+            sync_init,
+            hart0,
+            lr,
+            sync_lr,
+            hart1,
+            cbo_zero,
+            sync_zero,
+            hart0_sc,
+            zero,
+            sc_value,
+            sc,
+            assert_sc_failed,
+            load,
+            assert_zeroed,
         ],
     )

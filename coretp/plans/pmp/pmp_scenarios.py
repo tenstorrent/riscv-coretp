@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension
+from coretp.rv_enums import AddressKind, PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension
 from coretp.step import (
     Comment,
     Memory,
@@ -15,9 +15,11 @@ from coretp.step import (
     AssertEqual,
     AssertNotEqual,
     LoadImmediateStep,
-    LoadPhysicalAddress,
+    LoadAddress,
     System,
     Directive,
+    MachineCode,
+    SupervisorCode,
 )
 from coretp.step.load_store.hxload import HXLoad
 
@@ -34,7 +36,7 @@ from . import pmp_scenario
 #   encoded_pmpaddr = (base_pa >> 2) | 0x1FF
 #
 # The Arithmetic step computes this at runtime since base_pa comes from
-# LoadPhysicalAddress which resolves at code generation time.
+# LoadAddress which resolves at code generation time.
 # =============================================================================
 
 # NAPOT size encodings (to OR with base_pa >> 2):
@@ -57,6 +59,22 @@ PMPADDR_ALL_MEMORY = 0x1FFFFFFFFFFFF
 # pmpcfg byte values
 PMPCFG_NAPOT_RWX = 0x1F  # A=NAPOT(0x18), RWX=111
 PMPCFG_NAPOT_DENY = 0x18  # A=NAPOT(0x18), RWX=000
+PMPCFG_TOR_RWX = 0x0F  # A=TOR(0x08), RWX=111
+
+
+def pmp_fences():
+    """
+    Fence after a PMP CSR write when already in M-mode or HS-mode (or S-mode without H), where both fences are legal.
+    sfence.vma synchronizes the new settings with address translation, hfence.gvma with the G-stage.
+    """
+    return [Arithmetic(op="sfence.vma", src1=0, src2=0), Arithmetic(op="hfence.gvma", src1=0, src2=0)]
+
+
+def vs_pmp_fences():
+    """
+    Same fences for scenarios that can run in VS-mode: jump to HS-mode to execute them.
+    """
+    return [SupervisorCode(code=pmp_fences())]
 
 
 def setup_pmp_catchall_steps():
@@ -72,6 +90,7 @@ def setup_pmp_catchall_steps():
     catchall_addr = LoadImmediateStep(imm=PMPADDR_ALL_MEMORY)
     steps.append(catchall_addr)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=catchall_addr, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
     return steps
 
 
@@ -96,6 +115,7 @@ def setup_pmp_catchall_with_pmpcfg(entry0_cfg: int = PMPCFG_NAPOT_RWX):
     catchall_addr = LoadImmediateStep(imm=PMPADDR_ALL_MEMORY)
     steps.append(catchall_addr)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=catchall_addr, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Then write pmpcfg0 to enable entry 1 with RWX
     # This ensures the catchall is active before any pmpaddr0 changes
@@ -103,6 +123,7 @@ def setup_pmp_catchall_with_pmpcfg(entry0_cfg: int = PMPCFG_NAPOT_RWX):
     pmpcfg_val = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(entry0_cfg))
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     return steps
 
@@ -135,6 +156,7 @@ def setup_pmp_catchall_entry2_with_pmpcfg():
     catchall_addr = LoadImmediateStep(imm=PMPADDR_ALL_MEMORY)
     steps.append(catchall_addr)
     steps.append(CsrWrite(csr_name="pmpaddr2", value=catchall_addr, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Write pmpcfg0 with entries 0, 1, 2 all = RWX
     # This ensures the catchall is active before any pmpaddr0/1 changes
@@ -143,6 +165,7 @@ def setup_pmp_catchall_entry2_with_pmpcfg():
     pmpcfg_val = LoadImmediateStep(imm=0x1F1F1F)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     return steps
 
@@ -161,12 +184,14 @@ def restore_pmp_catchall_pmpcfg():
     catchall_addr = LoadImmediateStep(imm=PMPADDR_ALL_MEMORY)
     steps.append(catchall_addr)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=catchall_addr, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Then restore pmpcfg0 with RWX for entries 0 and 1
     steps.append(Comment(comment="Restore pmpcfg0: entry0=RWX, entry1=RWX (cleanup)"))
     pmpcfg_val = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(PMPCFG_NAPOT_RWX))
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
     return steps
 
 
@@ -184,12 +209,14 @@ def restore_pmp_catchall_entry2_pmpcfg():
     catchall_addr = LoadImmediateStep(imm=PMPADDR_ALL_MEMORY)
     steps.append(catchall_addr)
     steps.append(CsrWrite(csr_name="pmpaddr2", value=catchall_addr, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Then restore pmpcfg0 with RWX for entries 0, 1, and 2
     steps.append(Comment(comment="Restore pmpcfg0: entries 0,1,2 all = RWX (cleanup)"))
     pmpcfg_val = LoadImmediateStep(imm=0x1F1F1F)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
     return steps
 
 
@@ -282,6 +309,7 @@ def SID_PMP_01():
         valid_val = LoadImmediateStep(imm=valid_values[i])
         steps.append(valid_val)
         steps.append(CsrWrite(csr_name=f"pmpaddr{i}", value=valid_val, direct_write=True))
+        steps.extend(pmp_fences())
 
         # Read back to get the legal value (WARL may have masked some bits)
         steps.append(Comment(comment=f"Read pmpaddr{i} to capture legal value after WARL"))
@@ -293,6 +321,7 @@ def SID_PMP_01():
         invalid_val = LoadImmediateStep(imm=invalid_values[i])
         steps.append(invalid_val)
         steps.append(CsrWrite(csr_name=f"pmpaddr{i}", value=invalid_val, direct_write=True))
+        steps.extend(pmp_fences())
 
         steps.append(Comment(comment=f"Assert pmpaddr{i} still equals legal value (invalid write rejected)"))
         read_after_invalid = CsrRead(csr_name=f"pmpaddr{i}", direct_read=True)
@@ -310,6 +339,7 @@ def SID_PMP_01():
     pmpcfg0_valid = LoadImmediateStep(imm=0x0)  # Entry 0: A=OFF (disabled)
     steps.append(pmpcfg0_valid)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg0_valid, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Read pmpcfg0 to capture legal value"))
     pmpcfg0_legal = CsrRead(csr_name="pmpcfg0", direct_read=True)
@@ -320,6 +350,7 @@ def SID_PMP_01():
     pmpcfg0_invalid = LoadImmediateStep(imm=0x02)  # W=1, R=0 (reserved encoding)
     steps.append(pmpcfg0_invalid)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg0_invalid, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Assert pmpcfg0 still equals legal value (invalid write rejected)"))
     pmpcfg0_after_invalid = CsrRead(csr_name="pmpcfg0", direct_read=True)
@@ -331,6 +362,7 @@ def SID_PMP_01():
     pmpcfg2_valid = LoadImmediateStep(imm=0x0)  # Entry 8: A=OFF (disabled)
     steps.append(pmpcfg2_valid)
     steps.append(CsrWrite(csr_name="pmpcfg2", value=pmpcfg2_valid, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Read pmpcfg2 to capture legal value"))
     pmpcfg2_legal = CsrRead(csr_name="pmpcfg2", direct_read=True)
@@ -341,6 +373,7 @@ def SID_PMP_01():
     pmpcfg2_invalid = LoadImmediateStep(imm=0x02)  # W=1, R=0 (reserved encoding)
     steps.append(pmpcfg2_invalid)
     steps.append(CsrWrite(csr_name="pmpcfg2", value=pmpcfg2_invalid, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Assert pmpcfg2 still equals legal value (invalid write rejected)"))
     pmpcfg2_after_invalid = CsrRead(csr_name="pmpcfg2", direct_read=True)
@@ -423,20 +456,22 @@ def SID_PMP_02():
 def SID_PMP_03():
     """
     SID_PMP_03: Unimplemented CSR access
-    Read/write to unimplemented pmpcfg* and pmpaddr* CSR causing illegal instruction fault
+    Odd pmpcfg* CSRs are illegal on RV64; pmpaddr16-63 must not trap in M-mode
 
-    privilege mode = pick_any {M-mode/S-mode/U-mode}
+    privilege mode = M-mode
     accesses = pick_all {csr_r, csr_w}
     pmp_csrs = pick_all{pmpaddr16-pmpaddr63, pmpcfg1, pmpcfg3-pmpcfg15}
 
     Implementation notes:
-    - On RV64 with 16 PMP entries: pmpcfg0/pmpcfg2 exist, pmpcfg1/pmpcfg3 are illegal
-    - pmpaddr0-15 exist, pmpaddr16+ are illegal
-    - Attempting to access non-existent CSRs causes illegal instruction exception
+    - On RV64: pmpcfg1/pmpcfg3/... (odd) are illegal and cause illegal instruction
+    - All pmpaddr0-63 CSRs must exist (priv spec CSR table 0x3B0-0x3EF). An
+      implementation with fewer than 64 entries may make the upper pmpaddr
+      CSRs read-only zero (WARL), but M-mode accesses must NOT trap.
+    - No AssertException is used for pmpaddr16-63: an unexpected trap fails the test.
     """
     steps = []
 
-    steps.append(Comment(comment="Test access to unimplemented PMP CSRs causes illegal instruction"))
+    steps.append(Comment(comment="Odd pmpcfg CSRs are illegal on RV64; pmpaddr16-63 must not trap in M-mode"))
 
     # Test pmpcfg1 (illegal on RV64 - odd pmpcfg CSRs don't exist)
     steps.append(Comment(comment="Attempt to read pmpcfg1 (illegal on RV64) - should fault"))
@@ -448,22 +483,20 @@ def SID_PMP_03():
     pmpcfg3_read = CsrRead(csr_name="pmpcfg3", direct_read=True)
     steps.append(AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[pmpcfg3_read]))
 
-    # Test pmpaddr16 (unimplemented - only 0-15 exist)
-    steps.append(Comment(comment="Attempt to read pmpaddr16 (unimplemented) - should fault"))
-    pmpaddr16_read = CsrRead(csr_name="pmpaddr16", direct_read=True)
-    steps.append(AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[pmpaddr16_read]))
-
-    # Test write to unimplemented CSR
-    steps.append(Comment(comment="Attempt to write pmpaddr16 - should fault"))
-    test_val = LoadImmediateStep(imm=0x12345678)
-    steps.append(test_val)
-    pmpaddr16_write = CsrWrite(csr_name="pmpaddr16", value=test_val, direct_write=True)
-    steps.append(AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[pmpaddr16_write]))
+    # pmpaddr16-63 may be read-only zero but must not trap in M-mode.
+    for n in (16, 17, 32, 48, 63):
+        csr = f"pmpaddr{n}"
+        steps.append(Comment(comment=f"Read {csr} in M-mode - must not trap (may be read-only zero)"))
+        steps.append(CsrRead(csr_name=csr, direct_read=True))
+        steps.append(Comment(comment=f"Write {csr} in M-mode - must not trap (write may be ignored)"))
+        test_val = LoadImmediateStep(imm=0x12345678)
+        steps.append(test_val)
+        steps.append(CsrWrite(csr_name=csr, value=test_val, direct_write=True))
 
     return TestScenario.from_steps(
         id="3",
         name="SID_PMP_03",
-        description="Read/write to unimplemented pmpcfg/pmpaddr CSRs causes illegal instruction",
+        description="Odd pmpcfg CSRs are illegal on RV64; pmpaddr16-63 access in M-mode must not trap",
         env=TestEnvCfg(priv_modes=[PrivilegeMode.M]),
         steps=steps,
     )
@@ -504,7 +537,7 @@ def SID_PMP_04():
 
     # Now write pmpaddr0 with NAPOT encoding for the test region
     steps.append(Comment(comment="Compute NAPOT-encoded pmpaddr0: (PA >> 2) | 0x1FF"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -517,6 +550,7 @@ def SID_PMP_04():
 
     steps.append(Comment(comment="Write NAPOT-encoded address to pmpaddr0"))
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Update pmpcfg0 with final configuration
     # Entry 0: test region with RWX, Entry 1: catchall with RWX
@@ -524,6 +558,7 @@ def SID_PMP_04():
     pmpcfg_val = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x1F))
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Perform store in S-mode - should succeed
     steps.append(Comment(comment="S-mode store - should succeed with PMP RWX=111"))
@@ -584,7 +619,7 @@ def SID_PMP_05():
 
     # Write pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Compute NAPOT-encoded pmpaddr0"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -595,12 +630,14 @@ def SID_PMP_05():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Configure pmpcfg0 with A=NAPOT, RWX=000, L=0
     steps.append(Comment(comment="Configure pmpcfg0: A=NAPOT(0x18), RWX=000, L=0"))
     pmpcfg_val = LoadImmediateStep(imm=0x18)  # A=NAPOT, no RWX, no Lock
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, direct_write=True))
+    steps.extend(pmp_fences())
 
     # M-mode store should succeed (bypasses PMP when L=0)
     steps.append(Comment(comment="M-mode store - succeeds even with RWX=000 because L=0"))
@@ -660,7 +697,7 @@ def SID_PMP_06():
 
     # Configure pmpaddr8 with NAPOT encoding for the allocated region
     steps.append(Comment(comment="Configure pmpaddr8 with NAPOT encoding for specific region"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -672,6 +709,7 @@ def SID_PMP_06():
     steps.append(pmpaddr_encoded)
     csr_write_pmpaddr8 = CsrWrite(csr_name="pmpaddr8", value=pmpaddr_encoded, direct_write=True)
     steps.append(csr_write_pmpaddr8)
+    steps.extend(pmp_fences())
 
     # Configure pmpcfg2[7:0] (entry 8) with L=1, A=NAPOT, RWX=111
     steps.append(Comment(comment="Configure pmpcfg2[7:0] (entry 8) with L=1, A=NAPOT, RWX=111"))
@@ -680,6 +718,7 @@ def SID_PMP_06():
     steps.append(pmpcfg_locked)
     csr_write_pmpcfg2 = CsrWrite(csr_name="pmpcfg2", value=pmpcfg_locked, direct_write=True)
     steps.append(csr_write_pmpcfg2)
+    steps.extend(pmp_fences())
 
     # Attempt to write new value to locked pmpaddr8 - should be ignored
     steps.append(Comment(comment="Attempt to write new value to locked pmpaddr8 - should be ignored"))
@@ -687,6 +726,7 @@ def SID_PMP_06():
     steps.append(new_pmpaddr_val)
     csr_write_pmpaddr8_new = CsrWrite(csr_name="pmpaddr8", value=new_pmpaddr_val, direct_write=True)
     steps.append(csr_write_pmpaddr8_new)
+    steps.extend(pmp_fences())
 
     # Read back pmpaddr8 - should still have original value
     steps.append(Comment(comment="Read back pmpaddr8 - should still have original value"))
@@ -699,6 +739,7 @@ def SID_PMP_06():
     steps.append(new_pmpcfg_val)
     csr_write_pmpcfg2_new = CsrWrite(csr_name="pmpcfg2", value=new_pmpcfg_val, direct_write=True)
     steps.append(csr_write_pmpcfg2_new)
+    steps.extend(pmp_fences())
 
     # Read back pmpcfg2 - should still have locked value in byte 0
     steps.append(Comment(comment="Read back pmpcfg2 - should still have locked value in byte 0"))
@@ -752,7 +793,7 @@ def SID_PMP_07():
 
     # Write pmpaddr9 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr9 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -763,6 +804,7 @@ def SID_PMP_07():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr9", value=pmpaddr_encoded, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Configure pmpcfg2[15:8] (entry 9) with L=1, A=NAPOT, RWX=101 (no write)
     steps.append(Comment(comment="Configure pmpcfg2: entry 9 with L=1, A=NAPOT, R=1, W=0, X=1"))
@@ -771,6 +813,7 @@ def SID_PMP_07():
     pmpcfg_locked = LoadImmediateStep(imm=0x9D00)
     steps.append(pmpcfg_locked)
     steps.append(CsrWrite(csr_name="pmpcfg2", value=pmpcfg_locked, direct_write=True))
+    steps.extend(pmp_fences())
 
     # M-mode load should succeed (R=1)
     steps.append(Comment(comment="M-mode load - should succeed (R=1)"))
@@ -817,18 +860,21 @@ def SID_PMP_08():
     pmpcfg_off = LoadImmediateStep(imm=0x00)  # A=OFF
     steps.append(pmpcfg_off)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Clear pmpaddr0 first to ensure clean state
     steps.append(Comment(comment="Clear pmpaddr0 to establish clean state"))
     zero_val = LoadImmediateStep(imm=0)
     steps.append(zero_val)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=zero_val, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Test 1: High bits (63:54) should be masked to 0
     steps.append(Comment(comment="Test 1: Write pmpaddr0 with bits[63:54] set - should be masked to 0"))
     pmpaddr_high_bits = LoadImmediateStep(imm=0xFFC0000000000000)
     steps.append(pmpaddr_high_bits)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_high_bits, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Read back pmpaddr0 - high bits should be 0"))
     csr_read_pmpaddr0 = CsrRead(csr_name="pmpaddr0", direct_read=True)
@@ -844,6 +890,7 @@ def SID_PMP_08():
     pmpaddr_all_ones = LoadImmediateStep(imm=0x003FFFFFFFFFFFFF)  # Valid bits
     steps.append(pmpaddr_all_ones)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_all_ones, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Read back pmpaddr0 - low bits should be 0 when A=OFF"))
     csr_read_pmpaddr0_after = CsrRead(csr_name="pmpaddr0", direct_read=True)
@@ -889,6 +936,7 @@ def SID_PMP_09():
     valid_pmpcfg = LoadImmediateStep(imm=0x1F)  # A=NAPOT, RWX=111
     steps.append(valid_pmpcfg)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=valid_pmpcfg, direct_write=True))
+    steps.extend(pmp_fences())
 
     csr_read_valid = CsrRead(csr_name="pmpcfg0", direct_read=True)
     steps.append(csr_read_valid)
@@ -908,6 +956,7 @@ def SID_PMP_09():
     invalid_rw = LoadImmediateStep(imm=0x1A)
     steps.append(invalid_rw)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=invalid_rw, direct_write=True))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="Read back pmpcfg0"))
     csr_read_after_invalid = CsrRead(csr_name="pmpcfg0", direct_read=True)
@@ -972,7 +1021,7 @@ def SID_PMP_10():
 
     # Now write pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -983,6 +1032,7 @@ def SID_PMP_10():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0 with A=NAPOT, RWX=000 (deny all) for entry 0
     # Entry 1 is catchall with RWX to allow code execution
@@ -990,6 +1040,7 @@ def SID_PMP_10():
     pmpcfg_deny = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))
     steps.append(pmpcfg_deny)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_deny, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # S-mode load should fault (R=0)
     steps.append(Comment(comment="S-mode load - should fault (R=0)"))
@@ -1049,7 +1100,7 @@ def SID_PMP_11():
 
     # Now write pmpaddr0 with NAPOT encoding (needed for when we enable NAPOT)
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1060,6 +1111,7 @@ def SID_PMP_11():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Part 1: Test A=OFF (entry disabled)
     # With A=OFF, entry 0 is disabled even though RWX=000 would deny access
@@ -1068,6 +1120,7 @@ def SID_PMP_11():
     pmpcfg_off = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x00))  # A=OFF, RWX=000 for entry 0
     steps.append(pmpcfg_off)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="With A=OFF, entry 0 disabled - access succeeds via catchall"))
     load_op_off = Load(memory=mem)
@@ -1079,6 +1132,7 @@ def SID_PMP_11():
     pmpcfg_napot = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))  # A=NAPOT, RWX=000 for entry 0
     steps.append(pmpcfg_napot)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_napot, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="With A=NAPOT, entry 0 enabled - access denied"))
     load_op_napot = Load(memory=mem)
@@ -1124,12 +1178,14 @@ def SID_PMP_12():
     pmpcfg_zero = LoadImmediateStep(imm=0x0)
     steps.append(pmpcfg_zero)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_zero, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Step 2: Write pmpaddr0 with all ones
     steps.append(Comment(comment="Step 2: Write pmpaddr0 = all ones"))
     pmpaddr_all_ones = LoadImmediateStep(imm=0xFFFFFFFFFFFFFFFF)
     steps.append(pmpaddr_all_ones)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_all_ones, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Step 3: Read back pmpaddr0
     steps.append(Comment(comment="Step 3: Read back pmpaddr0"))
@@ -1190,7 +1246,7 @@ def SID_PMP_13():
 
     # Compute NAPOT encoding for both pmpaddr0 and pmpaddr1 (same region)
     steps.append(Comment(comment="Compute NAPOT-encoded pmpaddr for 4KB region"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1204,7 +1260,9 @@ def SID_PMP_13():
     # Write same encoded address to both pmpaddr0 and pmpaddr1
     steps.append(Comment(comment="Write same address to pmpaddr0 and pmpaddr1 (overlapping regions)"))
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
     steps.append(CsrWrite(csr_name="pmpaddr1", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0: Entry 0 = allow (0x1F), Entry 1 = deny (0x18), Entry 2 = catchall (0x1F)
     steps.append(Comment(comment="Configure pmpcfg0: Entry 0=allow(0x1F), Entry 1=deny(0x18), Entry 2=catchall(0x1F)"))
@@ -1214,6 +1272,7 @@ def SID_PMP_13():
     pmpcfg_val = LoadImmediateStep(imm=0x1F181F)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Access should succeed - entry 0 (RWX=111) has priority over entry 1 (RWX=000)
     steps.append(Comment(comment="S-mode load - succeeds because entry 0 (allow) has priority"))
@@ -1254,6 +1313,7 @@ def SID_PMP_14():
     comment_3 = Comment(comment="Configure pmpcfg0 with A=OFF (disabled) - no match")
     pmpcfg_off = LoadImmediateStep(imm=0x07)  # A=OFF, RWX=111 but A=OFF means no match
     csr_write_pmpcfg0 = CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off, direct_write=True)
+    sfence = pmp_fences()
 
     comment_4 = Comment(comment="M-mode access should succeed even with no PMP match (L=0)")
     load_op = Load(memory=mem)
@@ -1274,6 +1334,7 @@ def SID_PMP_14():
             comment_3,
             pmpcfg_off,
             csr_write_pmpcfg0,
+            *sfence,
             comment_4,
             load_op,
             comment_5,
@@ -1316,7 +1377,7 @@ def SID_PMP_15():
 
     # Now write pmpaddr0 with NAPOT encoding for test region
     steps.append(Comment(comment="Configure pmpaddr0 for test region"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1327,12 +1388,14 @@ def SID_PMP_15():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0: Entry 0 = A=OFF (disabled), Entry 1 = catchall
     steps.append(Comment(comment="Configure pmpcfg0: entry0=A=OFF (disabled), entry1=catchall"))
     pmpcfg_val = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x00))  # A=OFF for entry 0
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # S-mode load succeeds - entry 0 is disabled (A=OFF), falls through to entry 1
     steps.append(Comment(comment="S-mode load succeeds - entry 0 disabled, entry 1 catchall grants"))
@@ -1401,7 +1464,7 @@ def SID_PMP_16():
 
     # Configure pmpaddr0 for first region with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 for first region"))
-    pa1 = LoadPhysicalAddress(memory=mem1)
+    pa1 = LoadAddress(memory=mem1, kind=AddressKind.PA)
     steps.append(pa1)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1412,22 +1475,25 @@ def SID_PMP_16():
     pmpaddr0_encoded = Arithmetic(op="or", src1=pa1_shifted, src2=napot_mask)
     steps.append(pmpaddr0_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr0_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpaddr1 for second region with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr1 for second region"))
-    pa2 = LoadPhysicalAddress(memory=mem2)
+    pa2 = LoadAddress(memory=mem2, kind=AddressKind.PA)
     steps.append(pa2)
     pa2_shifted = Arithmetic(op="srl", src1=pa2, src2=shift_val)
     steps.append(pa2_shifted)
     pmpaddr1_encoded = Arithmetic(op="or", src1=pa2_shifted, src2=napot_mask)
     steps.append(pmpaddr1_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=pmpaddr1_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0: Entry 0=RWX(0x1F), Entry 1=R-only(0x19), Entry 2=catchall(0x1F)
     steps.append(Comment(comment="Configure pmpcfg0: Entry 0=RWX(0x1F), Entry 1=R(0x19), Entry 2=catchall(0x1F)"))
     pmpcfg_val = LoadImmediateStep(imm=0x1F191F)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test region 1 - RWX permissions
     steps.append(Comment(comment="Store to region 1 (RWX) - should succeed"))
@@ -1497,10 +1563,11 @@ def SID_PMP_17():
     pmpcfg_off = LoadImmediateStep(imm=0x07)  # A=OFF, RWX=111
     steps.append(pmpcfg_off)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Write pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1511,12 +1578,14 @@ def SID_PMP_17():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Dynamically enable the entry by setting A=NAPOT
     steps.append(Comment(comment="Dynamically enable: change A=OFF to A=NAPOT"))
     pmpcfg_napot = LoadImmediateStep(imm=0x1F)  # A=NAPOT, RWX=111
     steps.append(pmpcfg_napot)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_napot, direct_write=True))
+    steps.extend(pmp_fences())
 
     # M-mode load succeeds (PMP now enabled with RWX permissions)
     steps.append(Comment(comment="M-mode load - succeeds with new PMP configuration"))
@@ -1564,7 +1633,7 @@ def SID_PMP_18():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1575,12 +1644,14 @@ def SID_PMP_18():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test 1: RW=11 - both read and write allowed
     steps.append(Comment(comment="Test 1: Configure PMP with R=1, W=1"))
     pmpcfg_rw = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x1B))  # A=NAPOT, R=1, W=1, X=0
     steps.append(pmpcfg_rw)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_rw, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Store should succeed (W=1)"))
     store_val = LoadImmediateStep(imm=0xDEADBEEF)
@@ -1598,6 +1669,7 @@ def SID_PMP_18():
     pmpcfg_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x19))  # A=NAPOT, R=1, W=0, X=0
     steps.append(pmpcfg_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should succeed (R=1)"))
     load_r_op = Load(memory=mem)
@@ -1614,6 +1686,7 @@ def SID_PMP_18():
     pmpcfg_none = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))  # A=NAPOT, R=0, W=0, X=0
     steps.append(pmpcfg_none)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_none, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should fault (R=0)"))
     load_fault = Load(memory=mem)
@@ -1642,7 +1715,8 @@ def SID_PMP_19():
     accesses = pick_all {LOAD, STORE, AMO'S, INSTRUCTION FETCH}
 
     Implementation notes:
-    - Uses two 64KB regions with different PMP permissions
+    - Uses two 64KB regions with different PMP permissions; each is a whole 64KB-aligned
+      block so its NAPOT entry covers nothing else
     - First region has RWX, second region has R-only
     - Tests that different permissions apply within same large address range
     """
@@ -1654,6 +1728,8 @@ def SID_PMP_19():
     steps.append(Comment(comment="Allocate first 64KB region (RWX)"))
     mem1 = Memory(
         size=0x10000,
+        num_pages=16,
+        alignment=0x10000,
         page_size=PageSize.SIZE_4K,
         flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE,
     )
@@ -1663,6 +1739,8 @@ def SID_PMP_19():
     steps.append(Comment(comment="Allocate second 64KB region (R-only)"))
     mem2 = Memory(
         size=0x10000,
+        num_pages=16,
+        alignment=0x10000,
         page_size=PageSize.SIZE_4K,
         flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE,
     )
@@ -1673,7 +1751,7 @@ def SID_PMP_19():
 
     # Configure pmpaddr0 for first region with 64KB NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 for first 64KB region"))
-    pa1 = LoadPhysicalAddress(memory=mem1)
+    pa1 = LoadAddress(memory=mem1, kind=AddressKind.PA)
     steps.append(pa1)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1684,22 +1762,25 @@ def SID_PMP_19():
     pmpaddr0_encoded = Arithmetic(op="or", src1=pa1_shifted, src2=napot_64k_mask)
     steps.append(pmpaddr0_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr0_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpaddr1 for second region with 64KB NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr1 for second 64KB region"))
-    pa2 = LoadPhysicalAddress(memory=mem2)
+    pa2 = LoadAddress(memory=mem2, kind=AddressKind.PA)
     steps.append(pa2)
     pa2_shifted = Arithmetic(op="srl", src1=pa2, src2=shift_val)
     steps.append(pa2_shifted)
     pmpaddr1_encoded = Arithmetic(op="or", src1=pa2_shifted, src2=napot_64k_mask)
     steps.append(pmpaddr1_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=pmpaddr1_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0: Entry 0=RWX(0x1F), Entry 1=R-only(0x19), Entry 2=catchall(0x1F)
     steps.append(Comment(comment="Configure pmpcfg0: Entry 0=RWX(0x1F), Entry 1=R(0x19), Entry 2=catchall(0x1F)"))
     pmpcfg_val = LoadImmediateStep(imm=0x1F191F)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test first region - RWX permissions
     steps.append(Comment(comment="Store to first region (RWX) - should succeed"))
@@ -1830,12 +1911,14 @@ def SID_PMP_21():
     pmpcfg_off = LoadImmediateStep(imm=0x07)  # A=OFF (0x00), RWX=111
     steps.append(pmpcfg_off)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Step 2: Write pmpaddr0 with low bits set
     steps.append(Comment(comment="Write pmpaddr0 with low bits set"))
     pmpaddr_val = LoadImmediateStep(imm=0x00000000000001FF)  # bits[8:0] = 0x1FF
     steps.append(pmpaddr_val)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_val, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Step 3: Read back and verify low bits are 0
     steps.append(Comment(comment="Read back pmpaddr0 - bits[9:0] should be 0 when A=OFF"))
@@ -1856,12 +1939,14 @@ def SID_PMP_21():
     pmpcfg_napot = LoadImmediateStep(imm=0x1F)  # A=NAPOT (0x18), RWX=111
     steps.append(pmpcfg_napot)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_napot, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Step 5: Write pmpaddr0 with specific NAPOT pattern
     steps.append(Comment(comment="Write pmpaddr0 with NAPOT encoding (low 9 bits set for 4K)"))
     pmpaddr_napot = LoadImmediateStep(imm=0x800001FF)  # Base + NAPOT 4K mask
     steps.append(pmpaddr_napot)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_napot, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Step 6: Read back and verify low bits are now visible
     steps.append(Comment(comment="Read back pmpaddr0 - bits should be visible with A=NAPOT"))
@@ -1924,7 +2009,7 @@ def SID_PMP_22():
 
     # Configure pmpaddr0 for first region with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 for first region"))
-    pa1 = LoadPhysicalAddress(memory=mem1)
+    pa1 = LoadAddress(memory=mem1, kind=AddressKind.PA)
     steps.append(pa1)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -1935,16 +2020,18 @@ def SID_PMP_22():
     pmpaddr0_encoded = Arithmetic(op="or", src1=pa1_shifted, src2=napot_mask)
     steps.append(pmpaddr0_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr0_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpaddr1 for second region with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr1 for second region"))
-    pa2 = LoadPhysicalAddress(memory=mem2)
+    pa2 = LoadAddress(memory=mem2, kind=AddressKind.PA)
     steps.append(pa2)
     pa2_shifted = Arithmetic(op="srl", src1=pa2, src2=shift_val)
     steps.append(pa2_shifted)
     pmpaddr1_encoded = Arithmetic(op="or", src1=pa2_shifted, src2=napot_mask)
     steps.append(pmpaddr1_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=pmpaddr1_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test: Entry 0 = OFF (disabled), Entry 1 = NAPOT RWX=000 (deny), Entry 2 = catchall
     # This tests: A=OFF means disabled (falls through), A=NAPOT means active (deny works)
@@ -1952,6 +2039,7 @@ def SID_PMP_22():
     pmpcfg_off_napot = LoadImmediateStep(imm=0x1F1800)  # Entry 0=0x00(OFF), Entry 1=0x18(deny), Entry 2=0x1F(catchall)
     steps.append(pmpcfg_off_napot)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off_napot, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Access to region 1 (A=OFF) - entry 0 disabled, falls through to catchall, succeeds
     steps.append(Comment(comment="Load from region 1 (A=OFF) - succeeds via catchall (entry 0 disabled)"))
@@ -2008,7 +2096,7 @@ def SID_PMP_23():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2019,12 +2107,14 @@ def SID_PMP_23():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Configure pmpcfg0 with RWX permissions
     steps.append(Comment(comment="Configure pmpcfg0: A=NAPOT, RWX=111"))
     pmpcfg_rwx = LoadImmediateStep(imm=0x1F)
     steps.append(pmpcfg_rwx)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_rwx, direct_write=True))
+    steps.extend(pmp_fences())
 
     # Access with MPRV=0 (M-mode, no PMP check for L=0)
     steps.append(Comment(comment="Access with MPRV=0 (pure M-mode)"))
@@ -2101,7 +2191,7 @@ def SID_PMP_24():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2112,12 +2202,14 @@ def SID_PMP_24():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0 with RWX permissions
     steps.append(Comment(comment="Configure pmpcfg0: entry0=RWX, entry1=catchall"))
     pmpcfg_rwx = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x1F))
     steps.append(pmpcfg_rwx)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_rwx, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Step 1: M-mode access - succeeds (bypasses PMP with L=0)
     steps.append(Comment(comment="Step 1: M-mode load - succeeds (L=0, bypasses PMP)"))
@@ -2174,7 +2266,7 @@ def SID_PMP_25():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2185,6 +2277,7 @@ def SID_PMP_25():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded))
+    steps.extend(pmp_fences())
 
     # Test 1: Configure PMP with R=1, X=1 - hlvx should succeed
     steps.append(Comment(comment="Test 1: Configure PMP with R=1, X=1 - hlvx should succeed"))
@@ -2192,6 +2285,7 @@ def SID_PMP_25():
     pmpcfg_rx = LoadImmediateStep(imm=0x1D)
     steps.append(pmpcfg_rx)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_rx))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="hlvx.wu with R=1,X=1 - should succeed"))
     hlvx_op_success = HXLoad(memory=mem, op="hlvx.wu")
@@ -2203,6 +2297,7 @@ def SID_PMP_25():
     pmpcfg_r = LoadImmediateStep(imm=0x19)
     steps.append(pmpcfg_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_r))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="hlvx.wu with R=1,X=0 - should fault (no X permission)"))
     hlvx_op_no_x = HXLoad(memory=mem, op="hlvx.wu")
@@ -2214,6 +2309,7 @@ def SID_PMP_25():
     pmpcfg_x = LoadImmediateStep(imm=0x1C)
     steps.append(pmpcfg_x)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_x))
+    steps.extend(pmp_fences())
 
     steps.append(Comment(comment="hlvx.wu with R=0,X=1 - should fault (no R permission)"))
     hlvx_op_no_r = HXLoad(memory=mem, op="hlvx.wu")
@@ -2274,7 +2370,7 @@ def SID_PMP_26():
 
     # Configure pmpaddr0 for first 4KB with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 for first 4KB"))
-    pa1 = LoadPhysicalAddress(memory=mem1)
+    pa1 = LoadAddress(memory=mem1, kind=AddressKind.PA)
     steps.append(pa1)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2285,22 +2381,25 @@ def SID_PMP_26():
     pmpaddr0_encoded = Arithmetic(op="or", src1=pa1_shifted, src2=napot_mask)
     steps.append(pmpaddr0_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr0_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpaddr1 for second 4KB with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr1 for second 4KB"))
-    pa2 = LoadPhysicalAddress(memory=mem2)
+    pa2 = LoadAddress(memory=mem2, kind=AddressKind.PA)
     steps.append(pa2)
     pa2_shifted = Arithmetic(op="srl", src1=pa2, src2=shift_val)
     steps.append(pa2_shifted)
     pmpaddr1_encoded = Arithmetic(op="or", src1=pa2_shifted, src2=napot_mask)
     steps.append(pmpaddr1_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=pmpaddr1_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpcfg0: Entry 0=RWX(0x1F), Entry 1=X-only(0x1C), Entry 2=catchall(0x1F)
     steps.append(Comment(comment="Configure pmpcfg0: Entry 0=RWX(0x1F), Entry 1=X-only(0x1C), Entry 2=catchall(0x1F)"))
     pmpcfg_val = LoadImmediateStep(imm=0x1F1C1F)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Load from first region should succeed (RWX)
     steps.append(Comment(comment="Load from first region - should succeed (R=1)"))
@@ -2362,7 +2461,7 @@ def SID_PMP_27():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2373,12 +2472,14 @@ def SID_PMP_27():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test 1: Configure with R=1, W=1, test load/store succeed
     steps.append(Comment(comment="Test 1: Configure PMP with R=1, W=1, X=0"))
     pmpcfg_rw = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x1B))  # A=NAPOT, R=1, W=1, X=0
     steps.append(pmpcfg_rw)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_rw, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Store should succeed (W=1)"))
     store_val = LoadImmediateStep(imm=0xDEADBEEF)
@@ -2396,6 +2497,7 @@ def SID_PMP_27():
     pmpcfg_none = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))  # A=NAPOT, R=0, W=0, X=0
     steps.append(pmpcfg_none)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_none, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should fault (R=0)"))
     load_fault = Load(memory=mem)
@@ -2406,6 +2508,7 @@ def SID_PMP_27():
     pmpcfg_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x19))  # A=NAPOT, R=1, W=0, X=0
     steps.append(pmpcfg_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Store should fault (W=0)"))
     store_val2 = LoadImmediateStep(imm=0xCAFEBABE)
@@ -2461,7 +2564,7 @@ def SID_PMP_28():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2472,12 +2575,14 @@ def SID_PMP_28():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test 1: R=1 (PTW allowed)
     steps.append(Comment(comment="Test 1: Configure PMP with R=1 - PTW read allowed"))
     pmpcfg_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x19))  # A=NAPOT, R=1, W=0, X=0
     steps.append(pmpcfg_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should succeed (R=1)"))
     load_op = Load(memory=mem)
@@ -2488,6 +2593,7 @@ def SID_PMP_28():
     pmpcfg_no_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))  # A=NAPOT, R=0, W=0, X=0
     steps.append(pmpcfg_no_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_no_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should fault (R=0)"))
     load_fault = Load(memory=mem)
@@ -2541,7 +2647,7 @@ def SID_PMP_29():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2552,12 +2658,14 @@ def SID_PMP_29():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test 1: R=1 (VS-stage PTW allowed)
     steps.append(Comment(comment="Test 1: Configure PMP with R=1 - VS-stage PTW allowed"))
     pmpcfg_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x19))
     steps.append(pmpcfg_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should succeed (R=1)"))
     load_op = Load(memory=mem)
@@ -2568,6 +2676,7 @@ def SID_PMP_29():
     pmpcfg_no_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))  # A=NAPOT, R=0, W=0, X=0
     steps.append(pmpcfg_no_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_no_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should fault (R=0)"))
     load_fault = Load(memory=mem)
@@ -2621,7 +2730,7 @@ def SID_PMP_30():
 
     # Configure pmpaddr0 with NAPOT encoding
     steps.append(Comment(comment="Configure pmpaddr0 with NAPOT encoding"))
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     steps.append(pa)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2632,12 +2741,14 @@ def SID_PMP_30():
     pmpaddr_encoded = Arithmetic(op="or", src1=pa_shifted, src2=napot_mask)
     steps.append(pmpaddr_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test 1: R=1 with A=NAPOT (intermediate PTW allowed)
     steps.append(Comment(comment="Test 1: Configure PMP with R=1, A=NAPOT - PTW allowed"))
     pmpcfg_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x19))  # A=NAPOT, R=1, W=0, X=0
     steps.append(pmpcfg_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should succeed (R=1)"))
     load_op = Load(memory=mem)
@@ -2648,6 +2759,7 @@ def SID_PMP_30():
     pmpcfg_no_r = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x18))  # A=NAPOT, R=0, W=0, X=0
     steps.append(pmpcfg_no_r)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_no_r, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should fault (R=0)"))
     load_fault = Load(memory=mem)
@@ -2658,6 +2770,7 @@ def SID_PMP_30():
     pmpcfg_off = LoadImmediateStep(imm=make_pmpcfg0_with_catchall(0x00))  # A=OFF for entry 0
     steps.append(pmpcfg_off)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load should succeed (A=OFF disabled, catchall grants access)"))
     load_off_success = Load(memory=mem)
@@ -2717,7 +2830,7 @@ def SID_PMP_31():
 
     # Configure pmpaddr0 for mem1
     steps.append(Comment(comment="Configure pmpaddr0 for GS-stage region"))
-    pa1 = LoadPhysicalAddress(memory=mem1)
+    pa1 = LoadAddress(memory=mem1, kind=AddressKind.PA)
     steps.append(pa1)
     shift_val = LoadImmediateStep(imm=2)
     steps.append(shift_val)
@@ -2728,16 +2841,18 @@ def SID_PMP_31():
     pmpaddr0_encoded = Arithmetic(op="or", src1=pa1_shifted, src2=napot_mask)
     steps.append(pmpaddr0_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr0", value=pmpaddr0_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Configure pmpaddr1 for mem2
     steps.append(Comment(comment="Configure pmpaddr1 for VS-stage region"))
-    pa2 = LoadPhysicalAddress(memory=mem2)
+    pa2 = LoadAddress(memory=mem2, kind=AddressKind.PA)
     steps.append(pa2)
     pa2_shifted = Arithmetic(op="srl", src1=pa2, src2=shift_val)
     steps.append(pa2_shifted)
     pmpaddr1_encoded = Arithmetic(op="or", src1=pa2_shifted, src2=napot_mask)
     steps.append(pmpaddr1_encoded)
     steps.append(CsrWrite(csr_name="pmpaddr1", value=pmpaddr1_encoded, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     # Test 1: Configure pmpcfg0: Entry 0=R (0x19), Entry 1=RW (0x1B), Entry 2=catchall (0x1F)
     steps.append(Comment(comment="Test 1: Both regions with R permission"))
@@ -2745,6 +2860,7 @@ def SID_PMP_31():
     pmpcfg_val = LoadImmediateStep(imm=0x1F1B19)
     steps.append(pmpcfg_val)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_val, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load from GS-stage region (R=1) - should succeed"))
     load_op1 = Load(memory=mem1)
@@ -2774,6 +2890,7 @@ def SID_PMP_31():
     pmpcfg_off_napot = LoadImmediateStep(imm=0x1F1B00)  # Entry 0=OFF, Entry 1=NAPOT RW, Entry 2=catchall
     steps.append(pmpcfg_off_napot)
     steps.append(CsrWrite(csr_name="pmpcfg0", value=pmpcfg_off_napot, force_machine_mode=True))
+    steps.extend(vs_pmp_fences())
 
     steps.append(Comment(comment="Load from GS-stage region (A=OFF) - succeeds via catchall"))
     load_off_success = Load(memory=mem1)
@@ -3883,4 +4000,76 @@ def SID_PMP_pmpcfg2_bit_toggle_coverage():
         description="Comprehensive bit-toggle coverage for pmpcfg2 CSR (no lock bits)",
         env=TestEnvCfg(priv_modes=[PrivilegeMode.M]),
         steps=[comment_1] + patterns + [comment_2, final_read],
+    )
+
+
+def pmp_entries_from_8(entries: list[tuple[int, int]]) -> MachineCode:
+    """
+    M-mode block that turns entries 0-7 off and programs entries 8, 9, ... from (pmpcfg byte, pmpaddr)
+    pairs. pmpcfg0 and pmpcfg2 are written first, so the scenario's CSR restore puts back every pmpcfg
+    before any pmpaddr.
+    """
+    cfg = sum(byte << (8 * i) for i, (byte, _) in enumerate(entries))
+    addrs = [LoadImmediateStep(imm=addr) for _, addr in entries]
+    return MachineCode(
+        code=[
+            CsrWrite(csr_name="pmpcfg0", value=0, direct_write=True),
+            CsrWrite(csr_name="pmpcfg2", clear_mask=(1 << (8 * len(entries))) - 1, direct_write=True),
+            CsrWrite(csr_name="pmpcfg2", set_mask=cfg, direct_write=True),
+            *addrs,
+            *[CsrWrite(csr_name=f"pmpaddr{8 + i}", value=addr, direct_write=True) for i, addr in enumerate(addrs)],
+            *pmp_fences(),
+        ]
+    )
+
+
+def load_pa0_faults() -> list:
+    """
+    S-mode lw from PA 0 (paging off) must take a load access fault. PA 0 is the only address a pmpaddr of 0
+    (NAPOT [0, 8), TOR top 0) can match.
+    """
+    pa0 = LoadImmediateStep(imm=0)
+    return [pa0, AssertException(cause=ExceptionCause.LOAD_ACCESS_FAULT, code=[Load(memory=pa0, op="lw")])]
+
+
+@pmp_scenario
+def SID_PMP_50():
+    """
+    SID_PMP_50: a PMP entry whose pmpaddr is read-only zero still matches (norm:pmp_entry_priority)
+
+    A read-only-zero pmpaddr is an implemented entry at address 0. Entry 8 NAPOT, pmpaddr8 = 0, R=W=X=0
+    denies [0, 8) ahead of entry 9 (all memory, RWX), so an S-mode load from PA 0 takes a load access fault.
+    Where pmpaddr8 is writable the scenario writes 0 to it.
+    """
+    return TestScenario.from_steps(
+        id="50",
+        name="SID_PMP_50",
+        description="A PMP entry whose pmpaddr is read-only zero matches as an entry at address 0",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], paging_modes=[PagingMode.DISABLED], virtualized=[False]),
+        steps=[
+            Comment(comment="Entries 0-7 off; entry 8 NAPOT [0, 8) no access; entry 9 all memory RWX"),
+            pmp_entries_from_8([(PMPCFG_NAPOT_DENY, 0), (PMPCFG_NAPOT_RWX, PMPADDR_ALL_MEMORY)]),
+            *load_pa0_faults(),
+        ],
+    )
+
+
+@pmp_scenario
+def SID_PMP_51():
+    """
+    SID_PMP_51: a TOR entry whose bounds are both 0 matches nothing (norm:pmp_a_field_tor)
+
+    Entry 9 TOR with pmpaddr8 = pmpaddr9 = 0 and RWX matches no address, so entry 10 (NAPOT [0, 8), R=W=X=0)
+    decides an S-mode load from PA 0: load access fault.
+    """
+    return TestScenario.from_steps(
+        id="51",
+        name="SID_PMP_51",
+        description="A TOR PMP entry with both bounds 0 matches nothing",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], paging_modes=[PagingMode.DISABLED], virtualized=[False]),
+        steps=[
+            Comment(comment="Entries 0-7 off; entry 8 off, entry 9 TOR [0, 0) RWX; entry 10 NAPOT [0, 8) no access; entry 11 all memory RWX"),
+            pmp_entries_from_8([(0, 0), (PMPCFG_TOR_RWX, 0), (PMPCFG_NAPOT_DENY, 0), (PMPCFG_NAPOT_RWX, PMPADDR_ALL_MEMORY)]),
+            *load_pa0_faults(),
+        ],
     )

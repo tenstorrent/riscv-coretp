@@ -78,7 +78,7 @@ xnor = InstructionDef(
 
 brev8 = InstructionDef(
     name="brev8",
-    extension=Extension.ZBKB,
+    extension=Extension.ZKS | Extension.ZKN | Extension.ZK | Extension.ZBKB,
     xlen=Xlen.XLEN32,
     category=Category.CONTROL,
     destination=OperandSlot("rd", OperandType.GPR),
@@ -1001,19 +1001,6 @@ rev8 = InstructionDef(
 )
 
 
-rev8_rv32 = InstructionDef(
-    name="rev8.rv32",
-    extension=Extension.ZBKB | Extension.ZBB,
-    xlen=Xlen.XLEN32,
-    category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
-    source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-    ],
-    formatter="rev8.rv32 {rd}, {rs1}",
-)
-
-
 rolw = InstructionDef(
     name="rolw",
     extension=Extension.ZBKB,
@@ -1261,7 +1248,6 @@ crypto_instrs = [
     andn,
     orn,
     rev8,
-    rev8_rv32,
     rol,
     rolw,
     ror,

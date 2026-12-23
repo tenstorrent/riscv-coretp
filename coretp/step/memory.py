@@ -1,11 +1,90 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass, field
-from typing import Optional, Any, Union
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from typing import Optional, Any, Union, Mapping
 
 from .step import TestStep
-from coretp.rv_enums import PageSize, PageFlags, PmpAttribute, PteLevel
+from coretp.rv_enums import (
+    PageSize,
+    PageFlags,
+    Pbmt,
+    PmaAmoType,
+    PmaCacheability,
+    PmaCombining,
+    PmaMemoryType,
+    PmaRouting,
+    PmaRsrv,
+    PteFrame,
+    PteLevel,
+)
+
+
+@dataclass(frozen=True)
+class PmpSpec:
+    """
+    PMP permissions of the region the solver places memory in. PMP binds S/U accesses (and their
+    implicit page-table walks) only.
+
+    :param read: PMP R
+    :param write: PMP W; requires ``read`` (R=0/W=1 is reserved)
+    :param execute: PMP X
+    """
+
+    read: bool = True
+    write: bool = True
+    execute: bool = True
+
+    def __post_init__(self):
+        if self.write and not self.read:
+            raise ValueError("PmpSpec: write without read (R=0,W=1 is reserved)")
+
+
+@dataclass(frozen=True)
+class PmaSpec:
+    """
+    PMA attributes of the region the solver places memory in. ``None`` leaves an attribute to the
+    solver's default.
+
+    :param memory_type: memory type
+    :param cacheability: cacheability
+    :param combining: combining
+    :param amo_type: AMO class supported
+    :param rsrv: LR/SC reservability
+    :param routing_to: coherent or noncoherent routing
+    :param read: PMA R
+    :param write: PMA W
+    :param execute: PMA X
+    """
+
+    memory_type: Optional[PmaMemoryType] = None
+    cacheability: Optional[PmaCacheability] = None
+    combining: Optional[PmaCombining] = None
+    amo_type: Optional[PmaAmoType] = None
+    rsrv: Optional[PmaRsrv] = None
+    routing_to: Optional[PmaRouting] = None
+    read: Optional[bool] = None
+    write: Optional[bool] = None
+    execute: Optional[bool] = None
+
+    def __post_init__(self):
+        for name, value, kind in (
+            ("memory_type", self.memory_type, PmaMemoryType),
+            ("cacheability", self.cacheability, PmaCacheability),
+            ("combining", self.combining, PmaCombining),
+            ("amo_type", self.amo_type, PmaAmoType),
+            ("rsrv", self.rsrv, PmaRsrv),
+            ("routing_to", self.routing_to, PmaRouting),
+        ):
+            if value is not None and not isinstance(value, kind):
+                raise TypeError(f"PmaSpec.{name} must be a {kind.__name__}, got {value!r}")
+        if not self.attrs():
+            raise ValueError("PmaSpec needs at least one attribute")
+
+    def attrs(self) -> dict[str, Union[str, bool]]:
+        """The requested attributes by field name, as RiescueD ``pma_*`` values."""
+        return {name: value.value if isinstance(value, Enum) else value for name, value in asdict(self).items() if value is not None}
 
 
 @dataclass(frozen=True)
@@ -25,9 +104,12 @@ class Memory(TestStep):
     :type flags: PageFlags
     :param page_cross_en: Whether page crossing is enabled
     :type page_cross_en: bool
-    :param alignment: Memory alignment requirements
+    :param alignment: Memory alignment requirements. Applies to the VA, the guest-physical
+        address (GPA) and the host-physical address (HPA) alike.
     :type alignment: Optional[int]
-    :param base_pa: Physical address - used to request a specific PPN. Accepts
+    :param num_pages: Number of pages; the pages are contiguous in VA, GPA and HPA.
+    :type num_pages: Optional[int]
+    :param base_pa: Host-physical address (HPA) - used to request a specific PPN. Accepts
         either a literal ``int`` or a :class:`RetrieveAddress` step whose
         resolved value (from FeatMgr/cpu_config.json) is used at lowering time.
     :type base_pa: Optional[Union[int, TestStep]]
@@ -38,6 +120,10 @@ class Memory(TestStep):
         address** as the referenced step (VA->PA aliasing). Mutually exclusive with
         ``base_pa`` and limited to single-page regions.
     :type aliased_to: Optional[Memory]
+    :param alias_same_guest_phys: Only valid with ``aliased_to``. When True, the alias also shares the
+        referenced step's guest-physical address. By default each alias gets its own GPA and
+        the G-stage maps both GPAs to the shared HPA.
+    :type alias_same_guest_phys: bool
     :param modify: Whether memory can be modified
     :type modify: bool
     :param modify_leaf: Whether G-stage leaf pagetable can be modified
@@ -49,6 +135,23 @@ class Memory(TestStep):
     :param secure: Whether memory should be allocated from the secure region (sets PA bit 55).
         Requires a CPU config with secure region defined in mmap.
     :type secure: bool
+    :param pmp: Place the memory (all pages) inside a PMP region with these permissions.
+    :type pmp: Optional[PmpSpec]
+    :param pma: Place the memory (all pages) inside a PMA region with these attributes.
+    :type pma: Optional[PmaSpec]
+    :param pbmt: Svpbmt type of the leaf PTE; a tuple gives one value per page (length ``num_pages``).
+    :type pbmt: Optional[Union[Pbmt, tuple[Pbmt, ...]]]
+    :param pte_pmp: Place page-table frames of the mapping in PMP regions, by :class:`PteFrame`. A frame
+        the drawn walk does not have is skipped.
+    :type pte_pmp: Mapping[PteFrame, PmpSpec]
+    :param pte_pma: Place page-table frames in PMA regions, by frame as ``pte_pmp``.
+    :type pte_pma: Mapping[PteFrame, PmaSpec]
+
+    .. code-block:: python
+
+        # The table holding the VS leaf PTE sits in a read-only PMP region, so a VS A/D update to it
+        # is denied by PMP once it passes G-stage translation.
+        Memory(flags=VRWAD, exclude_flags=PageFlags.ACCESSED, pte_pmp={PteFrame.LEAF: PmpSpec(write=False, execute=False)})
     """
 
     size: Optional[int] = None
@@ -60,6 +163,7 @@ class Memory(TestStep):
     base_pa: Optional[Union[int, TestStep]] = None
     base_va: Optional[int] = None
     aliased_to: Optional["Memory"] = None
+    alias_same_guest_phys: bool = False
     num_pages: Optional[int] = 1
     or_mask: Optional[str] = None
     modify: bool = False
@@ -67,6 +171,13 @@ class Memory(TestStep):
     modify_nonleaf: bool = False
     needs_io: bool = False
     secure: bool = False
+
+    # Solver placement of the data, its leaf type and its page-table frames
+    pmp: Optional[PmpSpec] = None
+    pma: Optional[PmaSpec] = None
+    pbmt: Optional[Union[Pbmt, tuple[Pbmt, ...]]] = None
+    pte_pmp: Mapping[PteFrame, PmpSpec] = field(default_factory=dict)
+    pte_pma: Mapping[PteFrame, PmaSpec] = field(default_factory=dict)
 
     # VS-stage non-leaf attributes
     nonleaf_flags: Optional[PageFlags] = None
@@ -99,6 +210,35 @@ class Memory(TestStep):
                 raise ValueError("Memory cannot set both aliased_to and base_pa: an alias takes its PA from the referenced step, not a literal/keyed PA.")
             if self.num_pages not in (None, 1):
                 raise ValueError(f"Memory.aliased_to only supports single-page regions, got num_pages={self.num_pages}.")
+        elif self.alias_same_guest_phys:
+            raise ValueError("Memory.alias_same_guest_phys requires aliased_to.")
+        self._check_placement()
+
+    def _check_placement(self):
+        for name, spec, kind in (("pmp", self.pmp, PmpSpec), ("pma", self.pma, PmaSpec)):
+            if spec is None:
+                continue
+            if not isinstance(spec, kind):
+                raise TypeError(f"Memory.{name} must be a {kind.__name__}, got {type(spec).__name__}")
+            if self.aliased_to is not None:
+                raise ValueError(f"Memory cannot set both aliased_to and {name}: an alias takes its PA from the referenced step.")
+            if self.base_pa is not None:
+                raise ValueError(f"Memory cannot set both base_pa and {name}: a fixed PA is not placed in a region.")
+        if isinstance(self.pbmt, tuple):
+            if len(self.pbmt) != (self.num_pages or 1):
+                raise ValueError(f"Memory.pbmt tuple needs one value per page ({self.num_pages or 1}), got {len(self.pbmt)}.")
+            pbmts = self.pbmt
+        else:
+            pbmts = () if self.pbmt is None else (self.pbmt,)
+        for pbmt in pbmts:
+            if not isinstance(pbmt, Pbmt):
+                raise TypeError(f"Memory.pbmt must be a Pbmt, got {pbmt!r}")
+        for name, frames, kind in (("pte_pmp", self.pte_pmp, PmpSpec), ("pte_pma", self.pte_pma, PmaSpec)):
+            for frame, spec in frames.items():
+                if not isinstance(frame, PteFrame):
+                    raise TypeError(f"Memory.{name} keys must be PteFrame, got {frame!r}")
+                if not isinstance(spec, kind):
+                    raise TypeError(f"Memory.{name}[{frame!r}] must be a {kind.__name__}, got {type(spec).__name__}")
 
 
 @dataclass(frozen=True)
@@ -142,6 +282,31 @@ class ModifyPte(TestStep):
 
 
 @dataclass(frozen=True)
+class PteRef:
+    """
+    The VS-stage PTE that translates ``memory`` at walk ``level``. Used as the expected
+    ``htval`` of a guest-page fault raised by the implicit VS-stage page-table walk, which is
+    the PTE's guest-physical address >> 2.
+
+    ``memory`` must set ``modify=True`` so the PTE addresses are published.
+
+    :param memory: Memory whose translation walks the PTE
+    :param level: page-table level (0 = 4KiB leaf level, increasing toward the root)
+    """
+
+    memory: Memory
+    level: int
+
+    def __post_init__(self):
+        if not isinstance(self.memory, Memory):
+            raise TypeError(f"PteRef.memory must be a Memory step, got {type(self.memory).__name__}")
+        if not self.memory.modify:
+            raise ValueError("PteRef.memory must set modify=True so its page-table entries are published.")
+        if isinstance(self.level, bool) or not isinstance(self.level, int) or self.level < 0:
+            raise ValueError(f"PteRef.level must be a non-negative int, got {self.level!r}")
+
+
+@dataclass(frozen=True)
 class ReadPTE(TestStep):
     """
     Represents a read PTE instruction in a test scenario.
@@ -178,19 +343,6 @@ class WritePTE(TestStep):
     g_level: Optional[Union[int, PteLevel]] = None
     src: Optional[Union[TestStep, int]] = None
     napot_offset: Optional[int] = None
-
-
-@dataclass(frozen=True)
-class RequestPmpRegion(Memory):
-    """
-    Request a PMP entry for a given memory region
-
-    This test step executes a block of code only if specific extensions are enabled.
-
-    :param PMP attributes: PMP attributes to request. E.g. PmpAttribute.READ | PmpAttribute.WRITE
-    """
-
-    pmp_attributes: Optional[PmpAttribute] = None
 
 
 @dataclass(frozen=True)

@@ -17,7 +17,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     ModifyPte,
     MemAccess,
     Directive,
@@ -43,8 +42,9 @@ def SID_SVADU_01_fault_on_a_bit_cleared():
         modify=True,
     )
 
-    comment_1 = Comment(comment="Disable SVADU")
+    comment_1 = Comment(comment="Disable SVADU (menvcfg, and henvcfg for VS-stage)")
     disable_svadu = CsrWrite(csr_name="menvcfg", clear_mask=1 << 61)
+    disable_vs_svadu = CsrWrite(csr_name="henvcfg", clear_mask=1 << 61)
 
     comment_2 = Comment(comment="Access memory with pte.a=0 should fault")
     load_op = Load(memory=mem)
@@ -59,6 +59,7 @@ def SID_SVADU_01_fault_on_a_bit_cleared():
             mem,
             comment_1,
             disable_svadu,
+            disable_vs_svadu,
             comment_2,
             assert_load_fault,
         ],
@@ -78,8 +79,9 @@ def SID_SVADU_01_fault_on_d_bit_cleared():
         modify=True,
     )
 
-    comment_1 = Comment(comment="Disable SVADU")
+    comment_1 = Comment(comment="Disable SVADU (menvcfg, and henvcfg for VS-stage)")
     disable_svadu = CsrWrite(csr_name="menvcfg", clear_mask=1 << 61)
+    disable_vs_svadu = CsrWrite(csr_name="henvcfg", clear_mask=1 << 61)
 
     comment_2 = Comment(comment="Store to memory with pte.d=0 should fault")
     store_val = LoadImmediateStep(imm=0xDEAD)
@@ -95,6 +97,7 @@ def SID_SVADU_01_fault_on_d_bit_cleared():
             mem,
             comment_1,
             disable_svadu,
+            disable_vs_svadu,
             comment_2,
             store_val,
             assert_store_fault,
@@ -116,8 +119,9 @@ def SID_SVADU_02_hardware_update_a_bit():
         modify=True,
     )
 
-    comment_1 = Comment(comment="Enable SVADU")
+    comment_1 = Comment(comment="Enable SVADU (menvcfg, and henvcfg for VS-stage)")
     enable_svadu = CsrWrite(csr_name="menvcfg", set_mask=1 << 61)
+    enable_vs_svadu = CsrWrite(csr_name="henvcfg", set_mask=1 << 61)
 
     comment_2 = Comment(comment="check pte.a is 0")
     first_read_leaf_pte = ReadPTE(memory=mem, level=PteLevel.LEAF)
@@ -144,6 +148,7 @@ def SID_SVADU_02_hardware_update_a_bit():
             mem,
             comment_1,
             enable_svadu,
+            enable_vs_svadu,
             comment_2,
             first_read_leaf_pte,
             load_first_immediate_mask_check,
@@ -175,8 +180,9 @@ def SID_SVADU_02_hardware_update_d_bit():
         modify=True,
     )
 
-    comment_1 = Comment(comment="Enable SVADU")
+    comment_1 = Comment(comment="Enable SVADU (menvcfg, and henvcfg for VS-stage)")
     enable_svadu = CsrWrite(csr_name="menvcfg", set_mask=1 << 61)
+    enable_vs_svadu = CsrWrite(csr_name="henvcfg", set_mask=1 << 61)
 
     comment_2 = Comment(comment="check pte.d is 0")
     first_read_leaf_pte = ReadPTE(memory=mem, level=PteLevel.LEAF)
@@ -204,6 +210,7 @@ def SID_SVADU_02_hardware_update_d_bit():
             mem,
             comment_1,
             enable_svadu,
+            enable_vs_svadu,
             comment_2,
             first_read_leaf_pte,
             load_first_immediate_mask_check,

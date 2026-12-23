@@ -723,7 +723,7 @@ fsh = InstructionDef(
         OperandSlot("rs1", OperandType.GPR),
         OperandSlot("rs2", OperandType.FPR),
     ],
-    formatter="fsh {imm12}, {rs1}, {rs2}",
+    formatter="fsh {rs2}, {imm12}({rs1})",
 )
 
 

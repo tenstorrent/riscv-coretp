@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PrivilegeMode, PageSize, PageFlags, ExceptionCause
+from coretp.rv_enums import AddressKind, PagingMode, PrivilegeMode, PageSize, PageFlags, ExceptionCause
 from coretp.step import (
     Memory,
     Load,
@@ -15,7 +15,7 @@ from coretp.step import (
     AssertException,
     Comment,
     LoadImmediateStep,
-    LoadPhysicalAddress,
+    LoadAddress,
     CodePage,
     Call,
     HLoad,
@@ -1048,7 +1048,7 @@ def SID_15_pm_enabled_vu_mode_hlv_hsv():
 
     # Tag the *physical* address in the upper 7 bits (PMLEN=7)
     comment_6 = Comment(comment="Create tagged physical address by XORing upper 7 bits (PMLEN=7)")
-    pa = LoadPhysicalAddress(memory=mem)
+    pa = LoadAddress(memory=mem, kind=AddressKind.PA)
     tag_mask = LoadImmediateStep(imm=(0x7F << 57))  # Tag in upper 7 bits
     tagged_pa = Arithmetic(op="xor", src1=pa, src2=tag_mask)
 
@@ -2157,3 +2157,71 @@ def SID_32_pm_pa_overflow():
             load_val2,
         ],
     )
+
+
+def _pm_misaligned_crossing(sid: str, name: str, pmm: int, masked_bit: int, paging_modes: list[PagingMode]) -> TestScenario:
+    """An ld/sd at 2**masked_bit - 4 with PM on: the second half transforms to the upper half's first bytes."""
+    boundary = 1 << masked_bit
+    flags = PageFlags.VALID | PageFlags.READ | PageFlags.WRITE
+    lower = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=flags, base_va=boundary - 0x1000)
+    upper = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=flags, base_va=(1 << 64) - boundary)
+    init_lower = Store(op="sd", memory=lower, value=0x0807060500000000, offset=0xFF8)
+    init_upper = Store(op="sd", memory=upper, value=0x0C0B0A09, offset=0)
+    pm_on = CsrWrite(csr_name="menvcfg", set_mask=pmm << 32, direct_write=False)
+
+    load = Load(op="ld", memory=lower, offset=0xFFC)
+    load_expected = LoadImmediateStep(imm=0x0C0B0A0908070605)
+    store_value = LoadImmediateStep(imm=0x1817161514131211)
+    store = Store(op="sd", memory=lower, value=store_value, offset=0xFFC)
+    lower_after = Load(op="ld", memory=lower, offset=0xFF8)
+    lower_expected = LoadImmediateStep(imm=0x1413121100000000)
+    upper_after = Load(op="ld", memory=upper, offset=0)
+    upper_expected = LoadImmediateStep(imm=0x18171615)
+    pm_off = CsrWrite(csr_name="menvcfg", clear_mask=0x3 << 32, direct_write=False)
+
+    return TestScenario.from_steps(
+        id=sid,
+        name=name,
+        description="Pointer masking transforms both parts of a misaligned access crossing the masked bit",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], virtualized=[False], paging_modes=paging_modes),
+        steps=[
+            lower,
+            upper,
+            init_lower,
+            init_upper,
+            pm_on,
+            load,
+            load_expected,
+            AssertEqual(src1=load, src2=load_expected),
+            store_value,
+            store,
+            lower_after,
+            lower_expected,
+            AssertEqual(src1=lower_after, src2=lower_expected),
+            upper_after,
+            upper_expected,
+            AssertEqual(src1=upper_after, src2=upper_expected),
+            pm_off,
+        ],
+    )
+
+
+@zjpm_scenario
+def SID_33_pm_misaligned_crosses_masked_bit_pmlen16():
+    """
+    Pointer masking applies to each part of a misaligned access (zpm spec; no norm ids).
+
+    PMLEN 16: an ld/sd at 2**47 - 4 covers the last 4 bytes below 2**47 and 4 bytes at 2**47, which
+    transform to 0xffff8000_00000000.
+    """
+    return _pm_misaligned_crossing("33", "SID_33_pm_misaligned_crosses_masked_bit_pmlen16", 0b11, 47, [PagingMode.SV48])
+
+
+@zjpm_scenario
+def SID_34_pm_misaligned_crosses_masked_bit_pmlen7():
+    """
+    Pointer masking applies to each part of a misaligned access (zpm spec; no norm ids).
+
+    PMLEN 7 under Sv57: the second part of an ld/sd at 2**56 - 4 transforms to 0xff000000_00000000.
+    """
+    return _pm_misaligned_crossing("34", "SID_34_pm_misaligned_crosses_masked_bit_pmlen7", 0b10, 56, [PagingMode.SV57])

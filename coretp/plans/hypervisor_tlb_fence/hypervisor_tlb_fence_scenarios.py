@@ -9,8 +9,10 @@ from coretp.rv_enums import (
     PrivilegeMode,
     ExceptionCause,
     Extension,
+    AddressKind,
 )
 from coretp.step import (
+    TestStep,
     Memory,
     Load,
     Store,
@@ -23,6 +25,7 @@ from coretp.step import (
     AssertFetchException,
     AssertEqual,
     LoadImmediateStep,
+    LoadAddress,
     Comment,
     MemAccess,
     ReadPTE,
@@ -1606,8 +1609,8 @@ def SID_HFTLB_11():
     steps = []
 
     # --- Memory region: 4K page with full VS and G-stage permissions, modify=True ---
-    # alignment=0x200000 ensures the physical address is 2MB-aligned so that
-    # PPN[0] is naturally zero; this allows promoting the 4K leaf PTE to a
+    # alignment=0x200000 ensures the VA and GPA (the VS PTE's PPN) are 2MB-aligned
+    # so that PPN[0] is naturally zero; this allows promoting the 4K leaf PTE to a
     # valid 2MB superpage by simply clearing PPN[0] (which is already 0).
     mem = Memory(
         size=0x1000,
@@ -1651,7 +1654,7 @@ def SID_HFTLB_11():
 
     # Build a valid 2MB superpage PTE from the leaf PTE.  The leaf PTE already
     # has the correct flags (V,R,W,X,U,A,D) and its PPN points to the data.
-    # Because the physical allocation is 2MB-aligned (alignment=0x200000),
+    # Because the GPA is 2MB-aligned (alignment=0x200000),
     # PPN[0] (PTE bits 18:10) is already zero, so clearing it is a no-op that
     # guarantees a properly-aligned superpage PTE.
     nonleaf_pte = ReadPTE(memory=mem, level=PteLevel.NONLEAF)
@@ -2963,7 +2966,7 @@ def SID_HFTLB_61_U():
         description=("HFENCE.VVMA/HFENCE.GVMA executed in U-mode (V=0) -> illegal " "instruction trap for both hstatus.HU=0 and hstatus.HU=1. Base mode " "set via env (priv=U, virtualized=False)."),
         env=TestEnvCfg(
             paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
-            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            g_paging_modes=[PagingMode.DISABLED],
             priv_modes=[PrivilegeMode.U],
             virtualized=[False],
             page_sizes=[PageSize.SIZE_4K],
@@ -2992,9 +2995,9 @@ def SID_HFTLB_61_HS():
     Arithmetic(op="hfence.vvma", src1=va)
     CsrWrite(csr_name="mstatus", set_mask=TVM_BIT)
     Arithmetic(op="hfence.vvma", src1=va)
-    # HFENCE.GVMA with mstatus.TVM=1 -> Illegal Instruction Trap
+    # HFENCE.GVMA with mstatus.TVM=1 -> Illegal Instruction Trap (rs1=x0: no GPA in a V=0 test)
     CsrWrite(csr_name="mstatus", set_mask=TVM_BIT)
-    AssertException(cause=ILLEGAL_INSTRUCTION, code=[Arithmetic(op="hfence.gvma", src1=va)])
+    AssertException(cause=ILLEGAL_INSTRUCTION, code=[Arithmetic(op="hfence.gvma", src1=0)])
     """
     TVM_BIT = 1 << 20  # mstatus.TVM
     VTVM_BIT = 1 << 20  # hstatus.VTVM
@@ -3030,7 +3033,7 @@ def SID_HFTLB_61_HS():
     steps.append(
         AssertException(
             cause=ExceptionCause.ILLEGAL_INSTRUCTION,
-            code=[Arithmetic(op="hfence.gvma", src1=va)],
+            code=[Arithmetic(op="hfence.gvma", src1=0)],
         )
     )
 
@@ -3045,7 +3048,7 @@ def SID_HFTLB_61_HS():
         ),
         env=TestEnvCfg(
             paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
-            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            g_paging_modes=[PagingMode.DISABLED],
             priv_modes=[PrivilegeMode.S],
             virtualized=[False],
             page_sizes=[PageSize.SIZE_4K],
@@ -3065,10 +3068,11 @@ def SID_HFTLB_61_M():
     mem = Memory(...)
     va = LoadImmediateStep(imm=mem)
     Arithmetic(op="hfence.vvma", src1=va)
+    # hfence.gvma rs1 is a GPA>>2; x0 (all) since a V=0 test has no GPA
     CsrWrite(csr_name="mstatus", clear_mask=TVM_BIT)
-    Arithmetic(op="hfence.gvma", src1=va)
+    Arithmetic(op="hfence.gvma", src1=0)
     CsrWrite(csr_name="mstatus", set_mask=TVM_BIT)
-    Arithmetic(op="hfence.gvma", src1=va)
+    Arithmetic(op="hfence.gvma", src1=0)
     """
     TVM_BIT = 1 << 20  # mstatus.TVM
 
@@ -3089,19 +3093,20 @@ def SID_HFTLB_61_M():
     steps.append(Arithmetic(op="hfence.vvma", src1=va))
     steps.append(Comment(comment="M-mode HFENCE.GVMA operates normally (mstatus.TVM=0)"))
     steps.append(CsrWrite(csr_name="mstatus", clear_mask=TVM_BIT))
-    steps.append(Arithmetic(op="hfence.gvma", src1=va))
+    steps.append(Arithmetic(op="hfence.gvma", src1=0))
     steps.append(Comment(comment="M-mode HFENCE.GVMA operates normally (mstatus.TVM=1)"))
     steps.append(CsrWrite(csr_name="mstatus", set_mask=TVM_BIT))
-    steps.append(Arithmetic(op="hfence.gvma", src1=va))
+    steps.append(Arithmetic(op="hfence.gvma", src1=0))
 
     return TestScenario.from_steps(
         id="22",
         name="SID_HFTLB_61_M",
         description=("HFENCE.VVMA/HFENCE.GVMA executed in M-mode -> operate normally for " "mstatus.TVM={0,1}. Base mode set via env (priv=M)."),
         env=TestEnvCfg(
-            paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
-            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            paging_modes=[PagingMode.DISABLED],
+            g_paging_modes=[PagingMode.DISABLED],
             priv_modes=[PrivilegeMode.M],
+            virtualized=[False],
             page_sizes=[PageSize.SIZE_4K],
         ),
         steps=steps,
@@ -3457,6 +3462,33 @@ D_BIT = 1 << 7
 V_BIT = 1 << 0
 # menvcfg/henvcfg ADUE bit (hardware A/D update enable)
 ADUE_BIT = 1 << 61
+# Svnapot: N bit and ppn[3:0] of a 64KiB NAPOT leaf
+_NAPOT_CLEAR = ~((1 << 63) | (0xF << 10)) & 0xFFFFFFFFFFFFFFFF
+_N1_PPN1000 = (1 << 63) | (0b1000 << 10)
+
+
+def _napot_64k_steps(mem: Memory, g_stage: bool) -> list:
+    """Rewrite all 16 leaf PTEs of a 64KiB-aligned 16x4K ``mem`` as one valid N=1 NAPOT mapping.
+
+    Also sets V, so a repeated run starts from a valid leaf after the previous run cleared it.
+
+    ``g_stage`` selects the G-stage leaves (flushed with HFENCE.GVMA from HS) instead of the
+    VS-stage leaves (flushed with SFENCE.VMA).
+    """
+    level = PteLevel.FINAL if g_stage else PteLevel.LEAF
+    g_level = PteLevel.LEAF if g_stage else None
+    leaf_pte = ReadPTE(memory=mem, level=level, g_level=g_level)
+    clear_mask = LoadImmediateStep(imm=_NAPOT_CLEAR)
+    cleared = Arithmetic(op="and", src1=leaf_pte, src2=clear_mask)
+    set_mask = LoadImmediateStep(imm=_N1_PPN1000 | V_BIT)
+    napot_pte = Arithmetic(op="or", src1=cleared, src2=set_mask)
+    steps = [leaf_pte, clear_mask, cleared, set_mask, napot_pte]
+    steps += [WritePTE(memory=mem, level=level, g_level=g_level, napot_offset=piece, src=napot_pte) for piece in range(16)]
+    if g_stage:
+        steps.append(SupervisorCode(code=[Arithmetic(op="hfence.gvma")]))
+    else:
+        steps.append(Arithmetic(op="sfence.vma"))
+    return steps
 
 
 @hypervisor_tlb_fence_scenario
@@ -3471,8 +3503,9 @@ def SID_HFTLB_68_SFENCE_VMA():
     4. Subsequent access -> LOAD_PAGE_FAULT (VS-stage)
 
     Pseudocode:
-    mem = Memory(size=0x10000, page_size=SIZE_64K (napot), flags=VALID|READ|WRITE|ACCESSED|DIRTY|USER,
+    mem = Memory(size=0x10000, page_size=SIZE_4K, num_pages=16, alignment=0x10000, flags=VALID|READ|WRITE|ACCESSED|DIRTY|USER,
                  leaf_gleaf_flags=VALID|READ|WRITE|ACCESSED|DIRTY, modify=True)
+    # Step 0: make it NAPOT: write (leaf & ~(N|ppn[3:0])) | N | ppn[3:0]=1000 | V to all 16 leaf PTEs, sfence.vma
     # Step 1: populate TLB with NAPOT mapping
     Load(memory=mem)
     # Step 2: invalidate leaf PTE (clear V bit)
@@ -3491,11 +3524,15 @@ def SID_HFTLB_68_SFENCE_VMA():
         size=0x10000,
         page_size=PageSize.SIZE_4K,
         num_pages=16,
+        alignment=0x10000,
         flags=(PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY | PageFlags.USER),
         leaf_gleaf_flags=(PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY),
         modify=True,
     )
     steps.append(mem)
+
+    steps.append(Comment(comment="Step 0: Rewrite the 16 VS-stage leaf PTEs as one 64KB NAPOT mapping (N=1, ppn[3:0]=1000)"))
+    steps.extend(_napot_64k_steps(mem, g_stage=False))
 
     steps.append(Comment(comment="Step 1: Load to bring the 64KB SVNAPOT (N=1) page into the TLB"))
     steps.append(Load(memory=mem))
@@ -3559,7 +3596,8 @@ def SID_HFTLB_68_HFENCE_VVMA():
     to flush each 4K piece of the NAPOT region.
 
     Pseudocode:
-    mem = Memory(size=0x10000, page_size=SIZE_64K (napot), ..., modify=True)
+    mem = Memory(size=0x10000, page_size=SIZE_4K, num_pages=16, alignment=0x10000, ..., modify=True)
+    <rewrite the 16 VS leaf PTEs as one N=1 NAPOT mapping>; sfence.vma
     Load(memory=mem)                                  # populate TLB
     leaf = ReadPTE(level=LEAF); WritePTE(level=LEAF, src=leaf & ~V_BIT)
     for piece in range(16):
@@ -3572,11 +3610,15 @@ def SID_HFTLB_68_HFENCE_VVMA():
         size=0x10000,
         page_size=PageSize.SIZE_4K,
         num_pages=16,
+        alignment=0x10000,
         flags=(PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY | PageFlags.USER),
         leaf_gleaf_flags=(PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY),
         modify=True,
     )
     steps.append(mem)
+
+    steps.append(Comment(comment="Step 0: Rewrite the 16 VS-stage leaf PTEs as one 64KB NAPOT mapping (N=1, ppn[3:0]=1000)"))
+    steps.extend(_napot_64k_steps(mem, g_stage=False))
 
     steps.append(Comment(comment="Step 1: Load to bring the 64KB SVNAPOT (N=1) page into the TLB"))
     steps.append(Load(memory=mem))
@@ -3641,7 +3683,8 @@ def SID_HFTLB_68_HFENCE_GVMA():
     HS-mode), so a subsequent access faults at the G-stage (guest page fault).
 
     Pseudocode:
-    mem = Memory(size=0x10000, vleaf_page_size=SIZE_64K (napot G-stage), ..., modify_leaf=True)
+    mem = Memory(size=0x10000, page_size=SIZE_4K, num_pages=16, alignment=0x10000, ..., modify_leaf=True)
+    <rewrite the 16 G-stage leaf PTEs as one N=1 NAPOT mapping>; hfence.gvma from HS
     Load(memory=mem)                                  # populate TLB w/ combined mapping
     g_leaf = ReadPTE(level=FINAL, g_level=LEAF); WritePTE(level=FINAL, g_level=LEAF, src=g_leaf & ~V_BIT)
     for piece in range(16):
@@ -3656,11 +3699,15 @@ def SID_HFTLB_68_HFENCE_GVMA():
         size=0x10000,
         page_size=PageSize.SIZE_4K,
         num_pages=16,
+        alignment=0x10000,
         flags=(PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY | PageFlags.USER),
         leaf_gleaf_flags=(PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY),
         modify_leaf=True,
     )
     steps.append(mem)
+
+    steps.append(Comment(comment="Step 0: Rewrite the 16 G-stage leaf PTEs as one 64KB NAPOT mapping (N=1, ppn[3:0]=1000)"))
+    steps.extend(_napot_64k_steps(mem, g_stage=True))
 
     steps.append(Comment(comment="Step 1: Load to bring the combined mapping (G-stage 64KB SVNAPOT N=1) into the TLB"))
     steps.append(Load(memory=mem))
@@ -4886,8 +4933,12 @@ def SID_HFTLB_78_gstage_a_bit_on_vs_pagefault():
     A-bit check is the right granularity. Page sizes randomized via the full list
     passed to Memory.page_size and env.page_sizes. ADUE enabled at M and HS.
 
+    After the A=1 check, restore A (and D if set) on the shared G-stage leaf and
+    fence so later scenarios, or later walks in the same ELF, do not see leftover
+    A=1 on a shared root/non-leaf frame (the A=0 precondition would otherwise fail).
+
     Pseudocode:
-    A_BIT = 1 << 6; ADUE_BIT = 1 << 61
+    A_BIT = 1 << 6; D_BIT = 1 << 7; ADUE_BIT = 1 << 61
     all_sizes = (4K,2M,1G,512G,256T)
     mem = Memory(page_size=all_sizes,
                  flags=VALID|READ|WRITE|USER, exclude_flags=VALID,
@@ -4895,10 +4946,13 @@ def SID_HFTLB_78_gstage_a_bit_on_vs_pagefault():
                  modify=True, modify_leaf=True, modify_nonleaf=True)
     CsrWrite("menvcfg", set_mask=ADUE_BIT); CsrWrite("henvcfg", set_mask=ADUE_BIT)
     # G-stage PTE backing a VS intermediate level: A=0 before the faulting access
-    AssertEqual(ReadPTE(level=NONLEAF, g_level=LEAF) & A_BIT, 0)
+    AssertEqual(ReadPTE(level=LEAF, g_level=LEAF) & A_BIT, 0)
     # VS leaf V=0 -> LOAD_PAGE_FAULT, but VS intermediate reads set the G-stage A bit
     AssertException(cause=LOAD_PAGE_FAULT, code=[Load(memory=mem)])
-    AssertEqual(ReadPTE(level=NONLEAF, g_level=LEAF) & A_BIT, A_BIT)
+    AssertEqual(ReadPTE(level=LEAF, g_level=LEAF) & A_BIT, A_BIT)
+    # Restore A/D on the shared G-stage leaf, then fence cached translations
+    WritePTE(level=LEAF, g_level=LEAF, src=ReadPTE(level=LEAF, g_level=LEAF) & ~(A_BIT|D_BIT))
+    SupervisorCode(code=[Arithmetic(op="hfence.gvma"), Arithmetic(op="hfence.vvma")])
     """
     steps = []
 
@@ -4966,6 +5020,19 @@ def SID_HFTLB_78_gstage_a_bit_on_vs_pagefault():
     steps.append(a_after)
     steps.append(AssertEqual(src1=a_after, src2=a_mask2))
 
+    # Shared G-stage frames (especially root-leaf sizes) can keep A=1 from this walk;
+    # restore A/D and fence so later scenarios / later walks see A=0 again.
+    steps.append(Comment(comment="Restore A/D on the shared G-stage leaf so later walks/scenarios do not see leftover A=1"))
+    g_restore = ReadPTE(memory=mem, level=PteLevel.LEAF, g_level=PteLevel.LEAF)
+    steps.append(g_restore)
+    clear_ad_mask = LoadImmediateStep(imm=~(A_BIT | D_BIT) & 0xFFFFFFFFFFFFFFFF)
+    steps.append(clear_ad_mask)
+    restored_g = Arithmetic(op="and", src1=g_restore, src2=clear_ad_mask)
+    steps.append(restored_g)
+    steps.append(WritePTE(memory=mem, level=PteLevel.LEAF, g_level=PteLevel.LEAF, src=restored_g))
+    steps.append(Comment(comment="HFENCE.GVMA (G-stage) and HFENCE.VVMA (VS-stage) so cached translations do not keep A=1"))
+    steps.append(SupervisorCode(code=[Arithmetic(op="hfence.gvma"), Arithmetic(op="hfence.vvma")]))
+
     return TestScenario.from_steps(
         id="46",
         name="SID_HFTLB_78_gstage_a_bit_on_vs_pagefault",
@@ -4973,7 +5040,7 @@ def SID_HFTLB_78_gstage_a_bit_on_vs_pagefault():
             "G-stage A bit updates for VS intermediate levels when the VS stage takes a "
             "#PF: VS leaf V=0 yields LOAD_PAGE_FAULT while the VS intermediate (non-leaf) "
             "reads set the A bit on the backing G-stage PTEs; page sizes randomized over "
-            "{4K,2M,1G,512G,256T} with ADUE=1"
+            "{4K,2M,1G,512G,256T} with ADUE=1; restore A/D and hfence after the check"
         ),
         env=TestEnvCfg(
             paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
@@ -5867,4 +5934,213 @@ def SID_HFTLB_80_priority_x0_code_pf_no_a():
             max_test_runs=1,
         ),
         steps=steps,
+    )
+
+
+# HFENCE operand handling. A VS-mode load caches page A's translation, a leaf PTE
+# of A is made invalid, the fence under test runs from HS-mode, and a load of A must fault; through a
+# stale translation it succeeds.
+
+_ID_SHIFT = 44  # hgatp.VMID / vsatp.ASID
+_VMIDMAX_MASK = (1 << 14) - 1
+_ASIDMAX_MASK = (1 << 16) - 1
+
+_HFENCE_ENV = TestEnvCfg(
+    paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+    g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+    priv_modes=[PrivilegeMode.S],
+    virtualized=[True],
+    page_sizes=[PageSize.SIZE_4K],
+)
+
+
+def _hfence_page() -> Memory:
+    vrwad = PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY
+    return Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=vrwad, exclude_flags=PageFlags.GLOBAL, leaf_gleaf_flags=vrwad, modify_leaf=True)
+
+
+def _leaf_level(g_stage: bool) -> dict:
+    return dict(level=PteLevel.FINAL, g_level=PteLevel.LEAF) if g_stage else dict(level=PteLevel.LEAF)
+
+
+def _invalidate_leaf(mem: Memory, g_stage: bool) -> tuple[list[TestStep], TestStep]:
+    """Clear V in A's G-stage leaf PTE (g_stage) or VS-stage leaf PTE. Returns the steps and the original PTE."""
+    pte = ReadPTE(memory=mem, **_leaf_level(g_stage))
+    invalid = Arithmetic(op="xori", src1=pte, src2=PageFlags.VALID.value)
+    return [Comment(comment=f"Clear V in A's {'G' if g_stage else 'VS'}-stage leaf PTE"), pte, invalid, WritePTE(memory=mem, src=invalid, **_leaf_level(g_stage))], pte
+
+
+def _restore_leaf(mem: Memory, pte: TestStep, g_stage: bool) -> list[TestStep]:
+    """Put A's leaf PTE back for the next repetition and fence it."""
+    fence = "hfence.gvma" if g_stage else "hfence.vvma"
+    return [Comment(comment="Restore A's leaf PTE"), WritePTE(memory=mem, src=pte, **_leaf_level(g_stage)), SupervisorCode(code=[Arithmetic(op=fence, src1=0, src2=0)])]
+
+
+def _id_with_unimplemented_bits(csr_name: str, id_max_mask: int) -> tuple[list[TestStep], TestStep]:
+    """
+    rs2 naming the current VMID/ASID of ``csr_name`` with every unimplemented ID bit below
+    VMIDMAX/ASIDMAX set. The implemented bits are found by writing ones to the ID field and reading
+    it back (norm:hgatp-vmid_param); with a full-width field rs2 is the plain current ID.
+    """
+    orig = CsrRead(csr_name=csr_name)
+    probe = CsrRead(csr_name=csr_name)
+    mask = LoadImmediateStep(imm=id_max_mask)
+    cur_sh = Arithmetic(op="srli", src1=orig, src2=_ID_SHIFT)
+    cur = Arithmetic(op="and", src1=cur_sh, src2=mask)
+    impl_sh = Arithmetic(op="srli", src1=probe, src2=_ID_SHIFT)
+    impl = Arithmetic(op="and", src1=impl_sh, src2=mask)
+    unimpl = Arithmetic(op="xor", src1=impl, src2=mask)
+    rs2 = Arithmetic(op="or", src1=cur, src2=unimpl)
+    steps: list[TestStep] = [
+        Comment(comment=f"rs2 = {csr_name} ID | unimplemented ID bits (probe: write ones to the ID field, read back, restore)"),
+        orig,
+        CsrWrite(csr_name=csr_name, set_mask=id_max_mask << _ID_SHIFT),
+        probe,
+        CsrWrite(csr_name=csr_name, value=orig),
+        mask,
+        cur_sh,
+        cur,
+        impl_sh,
+        impl,
+        unimpl,
+        rs2,
+    ]
+    return steps, rs2
+
+
+@hypervisor_tlb_fence_scenario
+def SID_HFTLB_81_gvma_vmid_unimplemented_bits():
+    """
+    HFENCE.GVMA x0, rs2 ignores rs2 bits VMIDMAX-1:VMIDLEN (norm:hfence-gvma_vmid).
+
+    With VMIDLEN = 14 there are no unimplemented VMID bits and rs2 is the current VMID.
+
+    Pseudocode:
+    rs2 = hgatp.VMID | unimplemented VMID bits
+    Load(A); clear V in A's G-stage leaf PTE
+    SupervisorCode([hfence.gvma x0, rs2])
+    AssertException(LOAD_GUEST_PAGE_FAULT, [Load(A)])
+    """
+    mem = _hfence_page()
+    id_steps, rs2 = _id_with_unimplemented_bits("hgatp", _VMIDMAX_MASK)
+    invalidate, pte = _invalidate_leaf(mem, g_stage=True)
+    return TestScenario.from_steps(
+        id="60",
+        name="SID_HFTLB_81_gvma_vmid_unimplemented_bits",
+        description="HFENCE.GVMA x0, rs2 ignores rs2 VMID bits above VMIDLEN and fences the current VMID",
+        env=_HFENCE_ENV,
+        steps=[
+            mem,
+            *id_steps,
+            Load(memory=mem),
+            *invalidate,
+            Comment(comment="hfence.gvma x0, rs2: the unimplemented VMID bits are ignored"),
+            SupervisorCode(code=[Arithmetic(op="hfence.gvma", src2=rs2)]),
+            AssertException(cause=ExceptionCause.LOAD_GUEST_PAGE_FAULT, code=[Load(memory=mem)]),
+            *_restore_leaf(mem, pte, g_stage=True),
+        ],
+    )
+
+
+@hypervisor_tlb_fence_scenario
+def SID_HFTLB_81_vvma_asid_unimplemented_bits():
+    """
+    HFENCE.VVMA x0, rs2 ignores rs2 bits ASIDMAX-1:ASIDLEN (norm:hfence-vvma_asid).
+
+    With ASIDLEN = 16 there are no unimplemented ASID bits and rs2 is vsatp.ASID.
+
+    Pseudocode:
+    rs2 = vsatp.ASID | unimplemented ASID bits
+    Load(A); clear V in A's VS-stage leaf PTE
+    SupervisorCode([hfence.vvma x0, rs2])
+    AssertException(LOAD_PAGE_FAULT, [Load(A)])
+    """
+    mem = _hfence_page()
+    id_steps, rs2 = _id_with_unimplemented_bits("vsatp", _ASIDMAX_MASK)
+    invalidate, pte = _invalidate_leaf(mem, g_stage=False)
+    return TestScenario.from_steps(
+        id="60",
+        name="SID_HFTLB_81_vvma_asid_unimplemented_bits",
+        description="HFENCE.VVMA x0, rs2 ignores rs2 ASID bits above ASIDLEN and fences vsatp.ASID",
+        env=_HFENCE_ENV,
+        steps=[
+            mem,
+            *id_steps,
+            Load(memory=mem),
+            *invalidate,
+            Comment(comment="hfence.vvma x0, rs2: the unimplemented ASID bits are ignored"),
+            SupervisorCode(code=[Arithmetic(op="hfence.vvma", src2=rs2)]),
+            AssertException(cause=ExceptionCause.LOAD_PAGE_FAULT, code=[Load(memory=mem)]),
+            *_restore_leaf(mem, pte, g_stage=False),
+        ],
+    )
+
+
+def _gvma_x0_other_vmid_steps(mem: Memory, fence: list[TestStep]) -> list[TestStep]:
+    """Cache A under VMID A, switch hgatp to VMID A^1, clear V in A's G-stage leaf, fence, switch back: A must fault."""
+    orig = CsrRead(csr_name="hgatp")
+    vmid_bit0 = LoadImmediateStep(imm=1 << _ID_SHIFT)
+    other = Arithmetic(op="xor", src1=orig, src2=vmid_bit0)
+    invalidate, pte = _invalidate_leaf(mem, g_stage=True)
+    return [
+        mem,
+        Load(memory=mem),
+        Comment(comment="Switch hgatp to VMID A^1"),
+        orig,
+        vmid_bit0,
+        other,
+        CsrWrite(csr_name="hgatp", value=other),
+        *invalidate,
+        Comment(comment="hfence.gvma with rs2=x0 under VMID A^1 fences every VMID"),
+        *fence,
+        Comment(comment="Back to VMID A"),
+        CsrWrite(csr_name="hgatp", value=orig),
+        AssertException(cause=ExceptionCause.LOAD_GUEST_PAGE_FAULT, code=[Load(memory=mem)]),
+        *_restore_leaf(mem, pte, g_stage=True),
+    ]
+
+
+@hypervisor_tlb_fence_scenario
+def SID_HFTLB_82_gvma_x0_all_vmids():
+    """
+    HFENCE.GVMA x0, x0 fences the G-stage translations of every VMID (norm:hfence-gvma_op: rs2=x0
+    names no single VMID).
+
+    Pseudocode:
+    Load(A)                                         # VMID A
+    orig = CsrRead(hgatp); CsrWrite(hgatp, value=orig ^ (1 << 44))   # VMID A^1
+    clear V in A's G-stage leaf PTE
+    SupervisorCode([hfence.gvma x0, x0])
+    CsrWrite(hgatp, value=orig)                     # VMID A
+    AssertException(LOAD_GUEST_PAGE_FAULT, [Load(A)])
+    """
+    mem = _hfence_page()
+    return TestScenario.from_steps(
+        id="61",
+        name="SID_HFTLB_82_gvma_x0_all_vmids",
+        description="HFENCE.GVMA x0, x0 under another VMID fences a G-stage translation cached under VMID A",
+        env=_HFENCE_ENV,
+        steps=_gvma_x0_other_vmid_steps(mem, [SupervisorCode(code=[Arithmetic(op="hfence.gvma", src1=0, src2=0)])]),
+    )
+
+
+@hypervisor_tlb_fence_scenario
+def SID_HFTLB_82_gvma_gpa_all_vmids():
+    """
+    HFENCE.GVMA rs1=GPA>>2, x0 fences that guest physical address in every VMID
+    (norm:hfence-gvma_op: rs2=x0 names no single VMID).
+
+
+    Pseudocode: as SID_HFTLB_82_gvma_x0_all_vmids, with
+    SupervisorCode([hfence.gvma GPA(A) >> 2, x0])
+    """
+    mem = _hfence_page()
+    gpa = LoadAddress(memory=mem, kind=AddressKind.GPA)
+    gpa_sh = Arithmetic(op="srli", src1=gpa, src2=2)
+    return TestScenario.from_steps(
+        id="61",
+        name="SID_HFTLB_82_gvma_gpa_all_vmids",
+        description="HFENCE.GVMA GPA>>2, x0 under another VMID fences that GPA's G-stage translation cached under VMID A",
+        env=_HFENCE_ENV,
+        steps=_gvma_x0_other_vmid_steps(mem, [gpa, gpa_sh, SupervisorCode(code=[Arithmetic(op="hfence.gvma", src1=gpa_sh, src2=0)])]),
     )

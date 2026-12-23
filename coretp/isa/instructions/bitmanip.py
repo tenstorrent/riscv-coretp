@@ -188,7 +188,7 @@ sext_b = InstructionDef(
     name="sext.b",
     extension=Extension.ZBB,
     xlen=Xlen.XLEN32,
-    category=Category.STORE,
+    category=Category.ARITHMETIC,
     destination=OperandSlot("rd", OperandType.GPR),
     source=[
         OperandSlot("rs1", OperandType.GPR),
@@ -201,7 +201,7 @@ sext_h = InstructionDef(
     name="sext.h",
     extension=Extension.ZBB,
     xlen=Xlen.XLEN32,
-    category=Category.STORE,
+    category=Category.ARITHMETIC,
     destination=OperandSlot("rd", OperandType.GPR),
     source=[
         OperandSlot("rs1", OperandType.GPR),

@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Optional
+from typing import Optional, Union
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause
+from coretp.rv_enums import AddressKind, PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension
 from coretp.step import (
     Label,
     TestStep,
@@ -23,8 +23,10 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     Comment,
+    ConditionalBlock,
     Directive,
     LoadImmediateStep,
+    LoadAddress,
     MemAccess,
     System,
     ConfigureExecuteTrigger,
@@ -59,11 +61,16 @@ from . import sdtrig_scenario
 #   slots 4-7  mcontrol6 load/store    (load[0]/store[1] writable; execute[2] read-only 0)
 #   slot  8    icount                  (only slot with the 14-bit count field at [23:10])
 # Keep these in sync with the "triggers" array in riescue/dtest_framework/lib/whisper_config.json.
+#
+# A hart may also implement
+#   slots 9-10 mcontrol6 or icount     (select, size, chain, action[3] and the zero fields writable)
 EXEC_SLOT = 0
 EXEC_SLOT_ALT = 1
 LS_SLOT = 4
 LS_SLOT_ALT = 5
 ICOUNT_SLOT = 8
+GENERAL_SLOT = 9
+GENERAL_SLOT_ALT = 10
 
 
 # =============================================================================
@@ -2575,7 +2582,7 @@ def SID_SDTRIG_048():
 # The enabling change is small and lives in the framework, not here: the generated Call already
 # materializes the page address absolutely (``li <reg>, code_memN``), so a CodePage's allocated
 # address is available as an equate. Exposing it to ConfigureExecuteTrigger -- the way
-# RetrieveAddress / LoadPhysicalAddress already expose a Memory's address -- would let a trigger be
+# RetrieveAddress / LoadAddress already expose a Memory's address -- would let a trigger be
 # armed on a superpage fetch with no relocation and no guessed VA.
 #
 # def _sdtrig_049_iside_pagesize_scenario(page_size, suffix, paging_modes): ...
@@ -2599,3 +2606,376 @@ def SID_SDTRIG_048():
 #   * a separate plan whose excp_handler_post does not touch M-mode CSRs (so it can run in VS), or
 #   * making SDTRIG_EXCP_HANDLER_POST delegation-aware -- skip the disarm walk when it is running
 #     below M, which only works for trigger types that are not sticky.
+
+
+# =============================================================================
+# Category: mcontrol6-execute opcode match x size
+# =============================================================================
+
+
+# c.addi x0, 5: a HINT, so no framework instruction shares the encoding.
+_SID050_OPCODE_16 = 0x0015
+
+
+@sdtrig_scenario
+def SID_SDTRIG_050():
+    """
+    mcontrol6 opcode match (select=1, execute=1) with size != 0 fires only when size equals the
+    instruction size: size=2 (16-bit) for compressed instructions, size=4 (32-bit) otherwise.
+
+    select and size are optional (tdata1 is WARL). Each arm reads tdata1 back and, without branching,
+    picks tdata2: the opcode if the opcode-match config stuck, otherwise an address. With select/size
+    dropped the trigger is a plain execute-address trigger, so tdata2 is the target's address where
+    a breakpoint is expected and 0 where none is, and the same assertions hold on either config.
+    """
+    comment = Comment(comment="Opcode-match execute trigger with size != 0 fires only on instructions of that size")
+
+    # lui has no source register, so it is the only instruction in its page and lwu reads its encoding.
+    lui_page = CodePage(size=0x1000, code=[Arithmetic(op="lui", src2=0x5A5)])
+    lui_opcode = Load(memory=lui_page, op="lwu")
+    lui_addr = LoadAddress(memory=lui_page, kind=AddressKind.PA)
+
+    # The test body is assembled under .option norvc.
+    c_addi_page = CodePage(
+        size=0x1000,
+        code=[Directive(directive=".option push"), Directive(directive=".option rvc"), Directive(directive="c.addi x0, 5"), Directive(directive=".option pop")],
+    )
+    c_addi_opcode = LoadImmediateStep(imm=_SID050_OPCODE_16)
+    c_addi_addr = LoadAddress(memory=c_addi_page, kind=AddressKind.PA)
+
+    def _arm(opcode: TestStep, size: int, fallback: Optional[TestStep]) -> list:
+        tdata1 = build_tdata1_mcontrol6(trigger_type=TriggerType.EXECUTE, priv_mode=("m",), select=1, size=size)
+        readback = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+        expected = LoadImmediateStep(imm=tdata1)
+        mismatch = Arithmetic(op="xor", src1=readback, src2=expected)
+        supported = Arithmetic(op="sltiu", src1=mismatch, src2=1)
+        zero = LoadImmediateStep(imm=0)
+        mask = Arithmetic(op="sub", src1=zero, src2=supported)
+        otherwise = fallback if fallback is not None else zero
+        diff = Arithmetic(op="xor", src1=opcode, src2=otherwise)
+        picked = Arithmetic(op="and", src1=diff, src2=mask)
+        tdata2 = Arithmetic(op="xor", src1=otherwise, src2=picked)
+        return [
+            SelectTrigger(index=EXEC_SLOT),
+            WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=True),
+            WriteTriggerCsr(csr_name="tdata2", value=opcode, direct_write=True),
+            WriteTriggerCsr(csr_name="tdata1", value=tdata1, direct_write=True),
+            readback,
+            expected,
+            mismatch,
+            supported,
+            zero,
+            mask,
+            diff,
+            picked,
+            tdata2,
+            WriteTriggerCsr(csr_name="tdata2", value=tdata2, direct_write=True),
+        ]
+
+    def _fires(opcode: TestStep, size: int, page: CodePage, addr: TestStep) -> list:
+        return [*_arm(opcode, size, addr), AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[Call(target=page)])]
+
+    # An unexpected breakpoint fails the test, so the size-mismatch cases run the instruction bare.
+    def _silent(opcode: TestStep, size: int, page: CodePage) -> list:
+        return [*_arm(opcode, size, None), Call(target=page), WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=True)]
+
+    compressed = ConditionalBlock(
+        enabled_features=[Extension.C],
+        code=[
+            *_fires(c_addi_opcode, 2, c_addi_page, c_addi_addr),
+            *_fires(c_addi_opcode, 0, c_addi_page, c_addi_addr),
+            *_silent(c_addi_opcode, 4, c_addi_page),
+        ],
+    )
+
+    return TestScenario.from_steps(
+        id="50",
+        name="SID_SDTRIG_050",
+        description="Opcode-match execute trigger: non-zero size must equal the instruction size",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M], deleg_excp_to=[PrivilegeMode.M]),
+        steps=[
+            comment,
+            lui_page,
+            lui_opcode,
+            lui_addr,
+            *_fires(lui_opcode, 4, lui_page, lui_addr),
+            *_fires(lui_opcode, 0, lui_page, lui_addr),
+            *_silent(lui_opcode, 2, lui_page),
+            c_addi_page,
+            c_addi_opcode,
+            c_addi_addr,
+            compressed,
+        ],
+    )
+
+
+# =============================================================================
+# Category: Data match, chains and tdata1 WARL fields
+# =============================================================================
+#
+# These need the general trigger slots 9-10: triggers 0-8 cannot set select, size, chain, action[3]
+# or the zero fields. No config feature describes the trigger count, so the scenarios skip their body
+# when slot 10 is missing.
+
+
+def _skip_unless_general_slots(skip: Label) -> list[TestStep]:
+    """Branch to ``skip`` unless trigger ``GENERAL_SLOT_ALT`` exists (tselect is WARL). The read-back has no
+    consumer, so it is left in t2."""
+    return [
+        SelectTrigger(index=GENERAL_SLOT_ALT),
+        ReadTriggerCsr(csr_name="tselect"),
+        Directive(directive=f"li t3, {GENERAL_SLOT_ALT}"),
+        Directive(directive=f"bne t2, t3, {skip.name}"),
+    ]
+
+
+def _arm(slot: int, tdata1: int, tdata2: Union[TestStep, int], direct: bool = True) -> list[TestStep]:
+    return [
+        SelectTrigger(index=slot),
+        WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=direct),
+        WriteTriggerCsr(csr_name="tdata2", value=tdata2, direct_write=direct),
+        WriteTriggerCsr(csr_name="tdata1", value=tdata1, direct_write=direct),
+    ]
+
+
+def _masked(value: TestStep, mask: int) -> tuple[list[TestStep], TestStep]:
+    """Steps computing ``value & mask``, and the step holding the result."""
+    mask_step = LoadImmediateStep(imm=mask)
+    result = Arithmetic(op="and", src1=value, src2=mask_step)
+    return [mask_step, result], result
+
+
+_M_ENV = TestEnvCfg(priv_modes=[PrivilegeMode.M], deleg_excp_to=[PrivilegeMode.M])
+_ENVCFG_SSE = 1 << 3
+_SID051_PUSHED = 0x5A5A_1234_C0DE_0051
+
+
+@sdtrig_scenario
+def SID_SDTRIG_051():
+    """
+    A store-data trigger (mcontrol6 select=1, store=1) fires on sspush, which stores XLEN bits like
+    any other store (norm:ss_push). The breakpoint comes before any exception of the access.
+
+    ssp is left at its reset value, so a push that is not stopped targets the top of the address space
+    and faults. re_execute=False skips the sspush. ssp is not written, as saving it at the start of the
+    scenario, before SSE is set, faults in VS-mode.
+
+    Skips its body without trigger slot 10; ``.option arch`` names Zicfiss for the assembler.
+    """
+    comment = Comment(comment="Store-data trigger on the value sspush pushes: breakpoint before the push")
+    tdata1 = build_tdata1_mcontrol6(trigger_type=TriggerType.STORE, priv_mode=("s", "u", "vs", "vu"), select=1, size=0)
+    assert_bp = AssertException(
+        cause=ExceptionCause.BREAKPOINT,
+        re_execute=False,
+        code=[Directive(directive=f"li t0, {_SID051_PUSHED:#x}"), Directive(directive="sspush t0")],
+    )
+
+    skip = Label(prefix="sid051_skip_")
+    return TestScenario.from_steps(
+        id="51",
+        name="SID_SDTRIG_051",
+        description="Store-data trigger fires on sspush",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S, PrivilegeMode.U], deleg_excp_to=[PrivilegeMode.M]),
+        steps=[
+            comment,
+            *_skip_unless_general_slots(skip),
+            EnableEnvCfg(mask=_ENVCFG_SSE),
+            *_arm(GENERAL_SLOT, tdata1, _SID051_PUSHED, direct=False),
+            Directive(directive=".option push"),
+            Directive(directive=".option arch, +zicfiss"),
+            assert_bp,
+            Directive(directive=".option pop"),
+            skip,
+        ],
+    )
+
+
+@sdtrig_scenario
+def SID_SDTRIG_052():
+    """
+    With select=1 and size=4 bytes, a NAPOT load-data trigger compares only the low 32 bits of the
+    data and of tdata2 (Debug spec mcontrol6 select/size).
+
+    tdata2 = 0xffffffff_00000007 is the NAPOT range 0x0-0xf in the low 32 bits, so lw of 0x3 fires.
+    Matching all XLEN bits of tdata2 would never fire.
+    """
+    skip = Label(prefix="sid052_skip_")
+    comment = Comment(comment="select=1 size=4 NAPOT load-data trigger ignores tdata2[63:32]")
+    mem = Memory(size=0x1000, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE)
+    tdata1 = build_tdata1_mcontrol6(trigger_type=TriggerType.LOAD, priv_mode=("m",), select=1, size=4, match=TriggerMatch.NAPOT)
+    assert_bp = AssertException(
+        cause=ExceptionCause.BREAKPOINT,
+        code=[*_arm(GENERAL_SLOT, tdata1, 0xFFFF_FFFF_0000_0007), Load(memory=mem, op="lw")],
+    )
+
+    return TestScenario.from_steps(
+        id="52",
+        name="SID_SDTRIG_052",
+        description="Sized NAPOT trigger compares only the low N bits of tdata2",
+        env=_M_ENV,
+        steps=[comment, *_skip_unless_general_slots(skip), mem, Store(memory=mem, op="sw", value=0x3), assert_bp, skip],
+    )
+
+
+_TDATA1_MC6_HIT = (1 << 25) | (1 << 22)
+
+
+@sdtrig_scenario
+def SID_SDTRIG_053():
+    """
+    A chain that matches only partly sets no hit bits; mcontrol6 hit1:hit0 changes only when the
+    trigger fires (Debug spec mcontrol6 hit0/hit1, chain).
+
+    Chain {9: execute at A, chain=1; 10: execute at B}: running A alone leaves hit1:hit0 = 0 on both.
+    Control: with 10 also at A, the chain fires.
+    """
+    skip = Label(prefix="sid053_skip_")
+    comment = Comment(comment="Partly matched execute chain sets no hit bits; fully matched chain fires")
+    page_a = CodePage(size=0x1000, code=[Directive(directive="nop")])
+    page_b = CodePage(size=0x1000, code=[Directive(directive="nop")])
+    addr_a = LoadAddress(memory=page_a, kind=AddressKind.PA)
+    addr_b = LoadAddress(memory=page_b, kind=AddressKind.PA)
+    head = build_tdata1_mcontrol6(trigger_type=TriggerType.EXECUTE, priv_mode=("m",), size=0, chain=1)
+    tail = build_tdata1_mcontrol6(trigger_type=TriggerType.EXECUTE, priv_mode=("m",), size=0)
+
+    no_hits: list[TestStep] = []
+    for slot in (GENERAL_SLOT, GENERAL_SLOT_ALT):
+        tdata1 = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+        hit_steps, hits = _masked(tdata1, _TDATA1_MC6_HIT)
+        zero = LoadImmediateStep(imm=0)
+        no_hits += [SelectTrigger(index=slot), tdata1, *hit_steps, zero, AssertEqual(src1=hits, src2=zero)]
+
+    return TestScenario.from_steps(
+        id="53",
+        name="SID_SDTRIG_053",
+        description="Partly matched trigger chain sets no hit bits",
+        env=_M_ENV,
+        steps=[
+            comment,
+            *_skip_unless_general_slots(skip),
+            page_a,
+            page_b,
+            addr_a,
+            addr_b,
+            *_arm(GENERAL_SLOT, head, addr_a),
+            *_arm(GENERAL_SLOT_ALT, tail, addr_b),
+            Call(target=page_a),
+            *no_hits,
+            *_arm(GENERAL_SLOT_ALT, tail, addr_a),
+            AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[Call(target=page_a)]),
+            skip,
+        ],
+    )
+
+
+# Debug spec 1.0 tdata1 fields defined as 0: mcontrol6 XLEN-6:27 and 20:19, icount XLEN-6:27.
+_MC6_ZERO_FIELDS = ((1 << 59) - (1 << 27)) | (0x3 << 19)
+_ICOUNT_ZERO_FIELDS = (1 << 59) - (1 << 27)
+
+
+def _zero_fields_read_zero(tdata1: int, zeros: int) -> list[TestStep]:
+    readback = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+    kept_steps, kept = _masked(readback, zeros)
+    zero = LoadImmediateStep(imm=0)
+    return [WriteTriggerCsr(csr_name="tdata1", value=tdata1 | zeros, direct_write=True), readback, *kept_steps, zero, AssertEqual(src1=kept, src2=zero)]
+
+
+@sdtrig_scenario
+def SID_SDTRIG_054():
+    """
+    The tdata1 fields a layout defines as 0 are read-only 0 (Debug spec 1.0 mcontrol6, icount):
+    writing ones there reads back 0, whichever bits the slot otherwise implements.
+
+    No privilege mode is enabled, so neither trigger can fire.
+    """
+    skip = Label(prefix="sid054_skip_")
+    comment = Comment(comment="Ones written to the zero fields of mcontrol6 and icount tdata1 read back 0")
+    mc6 = build_tdata1_mcontrol6(trigger_type=TriggerType.EXECUTE, priv_mode=(), size=0)
+    icount = build_tdata1_icount(count=1, priv_mode=())
+
+    return TestScenario.from_steps(
+        id="54",
+        name="SID_SDTRIG_054",
+        description="Read-only-zero fields of mcontrol6/icount tdata1 read 0",
+        env=_M_ENV,
+        steps=[
+            comment,
+            *_skip_unless_general_slots(skip),
+            SelectTrigger(index=GENERAL_SLOT),
+            *_zero_fields_read_zero(mc6, _MC6_ZERO_FIELDS),
+            *_zero_fields_read_zero(icount, _ICOUNT_ZERO_FIELDS),
+            WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=True),
+            skip,
+        ],
+    )
+
+
+def _action_kept(tdata1: int, field: int, shift: int, action: int, kept: bool) -> list[TestStep]:
+    readback = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+    action_steps, read_action = _masked(readback, field << shift)
+    written = LoadImmediateStep(imm=action << shift)
+    check = AssertEqual(src1=read_action, src2=written) if kept else AssertNotEqual(src1=read_action, src2=written)
+    value = (tdata1 & ~(field << shift)) | (action << shift)
+    return [WriteTriggerCsr(csr_name="tdata1", value=value, direct_write=True), readback, *action_steps, written, check]
+
+
+@sdtrig_scenario
+def SID_SDTRIG_055():
+    """
+    tdata1.action 8 and 9 signal external trigger outputs 0 and 1; 6 and 7 are reserved (Debug spec
+    1.0 action encoding).
+
+    On a slot that implements the external0/external1 actions, mcontrol6 and icount keep actions 8
+    and 9 and drop 6 and 7 (WARL). No privilege mode is enabled, so the trigger never fires.
+    """
+    skip = Label(prefix="sid055_skip_")
+    comment = Comment(comment="tdata1.action keeps external-trigger actions 8/9 and drops reserved 6/7")
+    mc6 = build_tdata1_mcontrol6(trigger_type=TriggerType.EXECUTE, priv_mode=(), size=0)
+    icount = build_tdata1_icount(count=1, priv_mode=())
+
+    checks: list[TestStep] = []
+    for tdata1, field, shift in ((mc6, 0xF, 12), (icount, 0x3F, 0)):
+        for action, kept in ((8, True), (9, True), (6, False), (7, False)):
+            checks += _action_kept(tdata1, field, shift, action, kept)
+
+    return TestScenario.from_steps(
+        id="55",
+        name="SID_SDTRIG_055",
+        description="tdata1.action keeps 8/9 (external triggers), not reserved 6/7",
+        env=_M_ENV,
+        steps=[
+            comment,
+            *_skip_unless_general_slots(skip),
+            SelectTrigger(index=GENERAL_SLOT),
+            *checks,
+            WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=True),
+            skip,
+        ],
+    )
+
+
+_SID056_ELEMENT0 = 0x5A5A_1234
+
+
+@sdtrig_scenario
+def SID_SDTRIG_056():
+    """
+    A load-data trigger (select=1) matching element 0 of a whole-register vector load takes a
+    breakpoint before the element is loaded.
+    """
+    skip = Label(prefix="sid056_skip_")
+    comment = Comment(comment="Load-data trigger on element 0 of vl1re32.v: breakpoint")
+    mem = Memory(size=0x1000, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE)
+    tdata1 = build_tdata1_mcontrol6(trigger_type=TriggerType.LOAD, priv_mode=("m",), select=1, size=0)
+    assert_bp = AssertException(
+        cause=ExceptionCause.BREAKPOINT,
+        code=[*_arm(GENERAL_SLOT, tdata1, _SID056_ELEMENT0), Load(memory=mem, op="vl1re32.v")],
+    )
+
+    return TestScenario.from_steps(
+        id="56",
+        name="SID_SDTRIG_056",
+        description="Load-data trigger on element 0 of a whole-register vector load",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M], deleg_excp_to=[PrivilegeMode.M]),
+        steps=[comment, *_skip_unless_general_slots(skip), mem, Store(memory=mem, op="sw", value=_SID056_ELEMENT0), assert_bp, skip],
+    )

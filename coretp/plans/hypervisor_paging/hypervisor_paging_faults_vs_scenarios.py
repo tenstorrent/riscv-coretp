@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PmpAttribute, PteLevel, ExceptionHandlerMode
+from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PteLevel, ExceptionHandlerMode
 from coretp.step import (
     TestStep,
     Memory,
@@ -18,7 +18,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     Comment,
     Directive,
     ModifyPte,
@@ -33,7 +32,6 @@ from coretp.step import (
     ConditionalBlock,
     System,
     SetWaitTimeout,
-    RequestPmpRegion,
     HLoad,
     HXLoad,
     HStore,
