@@ -4,7 +4,7 @@
 from typing import Optional
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, ExceptionHandlerMode, Extension, PmpAttribute
+from coretp.rv_enums import PageSize, PageFlags, PrivilegeMode, ExceptionCause, ExceptionHandlerMode
 from coretp.step import (
     TestStep,
     Memory,
@@ -17,7 +17,6 @@ from coretp.step import (
     AssertException,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     AssertEqual,
     AssertNotEqual,
     Comment,
@@ -33,7 +32,6 @@ from coretp.step import (
     ConditionalBlock,
     System,
     SetWaitTimeout,
-    RequestPmpRegion,
     CsrDirectAccess,
     HLoad,
     HXLoad,
@@ -2543,4 +2541,155 @@ def SID_HEXCEP_24_from_vu():
             virtualized=[True],
         ),
         steps=_trap_into_vs_steps(spp=0),
+    )
+
+
+# ============================================================================
+# SID_HEXCEP_25: hedeleg writable vs read-only-zero bits (hedeleg-bits table)
+# ============================================================================
+
+# Table "Bits of hedeleg that must be writable or must be read-only zero".
+# Bit 0 (instruction address misaligned) is writable only if IALIGN=32, so it is
+# left out of the checked set. Bits 14, 17 and 24+ are not in the table, so the
+# spec allows either behaviour and they are not checked.
+HEDELEG_WRITABLE_BITS = {
+    1: "INSTRUCTION_ACCESS_FAULT",
+    2: "ILLEGAL_INSTRUCTION",
+    3: "BREAKPOINT",
+    4: "LOAD_ADDRESS_MISALIGNED",
+    5: "LOAD_ACCESS_FAULT",
+    6: "STORE_AMO_ADDRESS_MISALIGNED",
+    7: "STORE_AMO_ACCESS_FAULT",
+    8: "ECALL_FROM_U_OR_VU_MODE",
+    12: "INSTRUCTION_PAGE_FAULT",
+    13: "LOAD_PAGE_FAULT",
+    15: "STORE_AMO_PAGE_FAULT",
+    18: "SOFTWARE_CHECK",
+    19: "HARDWARE_ERROR",
+}
+HEDELEG_READ_ONLY_ZERO_BITS = {
+    9: "ECALL_FROM_HS_MODE",
+    10: "ECALL_FROM_VS_MODE",
+    11: "ECALL_FROM_M_MODE",
+    16: "DOUBLE_TRAP",
+    20: "INSTRUCTION_GUEST_PAGE_FAULT",
+    21: "LOAD_GUEST_PAGE_FAULT",
+    22: "VIRTUAL_INSTRUCTION",
+    23: "STORE_AMO_GUEST_PAGE_FAULT",
+}
+
+
+@hypervisor_exceptions_scenario
+def SID_HEXCEP_25():
+    """
+    norm:hedeleg_acc -- "Each bit of hedeleg shall be either writable or read-only
+    zero. Many bits of hedeleg are required specifically to be writable or zero,
+    as enumerated in <<hedeleg-bits>>."
+
+    Checks every bit the table pins down, one assertion per bit so a failure names
+    the exception. Writable (13 bits: 1-8, 12, 13, 15, 18, 19): must read back 1
+    after all-ones is written and 0 after all-zeros is written. Read-only zero
+    (8 bits: 9-11, 16, 20-23): must read back 0 after all-ones is written.
+    Bit 0 (writable only if IALIGN=32) and the bits the table does not list
+    (14, 17, 24+) are left unchecked. hedeleg is restored afterwards.
+
+    Pseudocode:
+    orig = CsrDirectAccess(op="csrrs", csr_name="hedeleg", src1=0)
+    CsrDirectAccess(op="csrrw", csr_name="hedeleg", src1=LoadImmediateStep(imm=ALL_ONES), target_is_x0=True)
+    ones = CsrDirectAccess(op="csrrs", csr_name="hedeleg", src1=0)
+    for bit in WRITABLE:  AssertEqual((ones >> bit) & 1, 1)
+    for bit in READ_ONLY_ZERO: AssertEqual((ones >> bit) & 1, 0)
+    CsrDirectAccess(op="csrrw", csr_name="hedeleg", src1=LoadImmediateStep(imm=0), target_is_x0=True)
+    zeros = CsrDirectAccess(op="csrrs", csr_name="hedeleg", src1=0)
+    for bit in WRITABLE:  AssertEqual((zeros >> bit) & 1, 0)
+    CsrDirectAccess(op="csrrw", csr_name="hedeleg", src1=orig, target_is_x0=True)
+    """
+    steps = []
+    all_ones = (1 << 64) - 1
+
+    steps.append(Comment(comment="HS-mode: save hedeleg so it can be restored after the table check"))
+    orig = CsrDirectAccess(op="csrrs", csr_name="hedeleg", src1=0)
+    steps.append(orig)
+
+    def check_bits(read_step, bits, expected, what):
+        for bit, name in sorted(bits.items()):
+            steps.append(Comment(comment=f"hedeleg[{bit}] ({name}) {what}"))
+            mask = LoadImmediateStep(imm=1 << bit)
+            got = Arithmetic(op="and", src1=read_step, src2=mask)
+            want = LoadImmediateStep(imm=(1 << bit) if expected else 0)
+            steps.extend([mask, got, want, AssertEqual(src1=got, src2=want)])
+
+    steps.append(Comment(comment="Write all-ones to hedeleg"))
+    ones_val = LoadImmediateStep(imm=all_ones)
+    steps.extend([ones_val, CsrDirectAccess(op="csrrw", csr_name="hedeleg", src1=ones_val, target_is_x0=True)])
+    ones = CsrDirectAccess(op="csrrs", csr_name="hedeleg", src1=0)
+    steps.append(ones)
+    check_bits(ones, HEDELEG_WRITABLE_BITS, True, "is writable: must read back 1 after writing ones")
+    check_bits(ones, HEDELEG_READ_ONLY_ZERO_BITS, False, "is read-only zero: must read back 0 after writing ones")
+
+    steps.append(Comment(comment="Write all-zeros to hedeleg"))
+    zeros_val = LoadImmediateStep(imm=0)
+    steps.extend([zeros_val, CsrDirectAccess(op="csrrw", csr_name="hedeleg", src1=zeros_val, target_is_x0=True)])
+    zeros = CsrDirectAccess(op="csrrs", csr_name="hedeleg", src1=0)
+    steps.append(zeros)
+    check_bits(zeros, HEDELEG_WRITABLE_BITS, False, "is writable: must read back 0 after writing zeros")
+
+    steps.append(Comment(comment="Restore hedeleg"))
+    steps.append(CsrDirectAccess(op="csrrw", csr_name="hedeleg", src1=orig, target_is_x0=True))
+
+    return TestScenario.from_steps(
+        id="20",
+        name="SID_HEXCEP_25",
+        description="hedeleg bits listed in the spec table as writable set and clear; those listed as read-only zero stay 0",
+        env=test_env("S", virtualized=False),
+        steps=steps,
+    )
+
+
+def _tvm1_csr_writes_virtual_instruction(csrs: list[str]) -> list[TestStep]:
+    """mstatus.TVM=1, then a write of each CSR must raise VIRTUAL_INSTRUCTION."""
+    zero = LoadImmediateStep(imm=0)
+    steps: list[TestStep] = [CsrWrite(csr_name="mstatus", set_mask=1 << 20), zero]
+    for csr in csrs:
+        steps.append(Comment(comment=f"csrw {csr} with mstatus.TVM=1: VIRTUAL_INSTRUCTION"))
+        steps.append(AssertException(cause=ExceptionCause.VIRTUAL_INSTRUCTION, code=[CsrDirectAccess(op="csrrw", csr_name=csr, src1=zero, target_is_x0=True)]))
+    return steps
+
+
+@hypervisor_exceptions_scenario
+def SID_HEXCEP_26_vs_hgatp():
+    """
+    VS-mode write of hgatp with mstatus.TVM=1 raises a virtual-instruction exception
+    (norm:H_virtinst_vu_vs_nonhigh_allowedhs_tvm0: HS-mode would be allowed the write assuming TVM=0).
+
+    Pseudocode:
+    CsrWrite(mstatus, set_mask=TVM)
+    AssertException(VIRTUAL_INSTRUCTION, [csrw hgatp, zero])
+    """
+    return TestScenario.from_steps(
+        id="21",
+        name="SID_HEXCEP_26_vs_hgatp",
+        description="VS-mode hgatp write with mstatus.TVM=1 raises VIRTUAL_INSTRUCTION",
+        env=test_env("S"),
+        steps=_tvm1_csr_writes_virtual_instruction(["hgatp"]),
+    )
+
+
+@hypervisor_exceptions_scenario
+def SID_HEXCEP_26_vu_satp_hgatp():
+    """
+    VU-mode writes of satp and hgatp with mstatus.TVM=1 raise virtual-instruction exceptions
+    (norm:H_virtinst_vu_nonhigh_supervisor_allowedhs_tvm0, norm:H_virtinst_vu_vs_nonhigh_allowedhs_tvm0).
+
+    Pseudocode:
+    CsrWrite(mstatus, set_mask=TVM)
+    AssertException(VIRTUAL_INSTRUCTION, [csrw satp, zero])
+    AssertException(VIRTUAL_INSTRUCTION, [csrw hgatp, zero])
+    """
+    return TestScenario.from_steps(
+        id="21",
+        name="SID_HEXCEP_26_vu_satp_hgatp",
+        description="VU-mode satp and hgatp writes with mstatus.TVM=1 raise VIRTUAL_INSTRUCTION",
+        env=test_env("U"),
+        steps=_tvm1_csr_writes_virtual_instruction(["satp", "hgatp"]),
     )

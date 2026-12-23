@@ -619,5 +619,7 @@ def SID_IF_015():
         ),
         # write_mvip is the trigger inside assert_ssi (code=[write_mvip]); it must NOT also appear as a
         # standalone step, otherwise the SSI fires before OS_SETUP_CHECK_INTR arms the handler.
-        steps=[comment, comment_0, enable_ssi, clear_mideleg, set_mvien, configure, assert_ssi, disable],
+        # enable_ssi must follow clear_mideleg/set_mvien: sie.SSIE only selects the separate mvien-backed bit
+        # once mideleg[1]=0 and mvien[1]=1. With a random initial mideleg[1]=1 it would write mie.SSIE instead.
+        steps=[comment, clear_mideleg, set_mvien, comment_0, enable_ssi, configure, assert_ssi, disable],
     )

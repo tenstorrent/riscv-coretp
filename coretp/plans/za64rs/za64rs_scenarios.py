@@ -11,7 +11,6 @@ from coretp.step import (
     CodePage,
     Arithmetic,
     LoadImmediateStep,
-    LoadAddressStep,
     CsrWrite,
     AssertException,
     Call,

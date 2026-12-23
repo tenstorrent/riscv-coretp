@@ -8,7 +8,7 @@ from ..step import TestStep
 from coretp.rv_enums import ExceptionCause, ExceptionHandlerMode
 
 if TYPE_CHECKING:
-    from ..memory import Memory
+    from ..memory import Memory, PteRef
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,8 @@ class AssertException(TestStep):
     exception_type: Optional[str] = None
     code: list[TestStep] = field(default_factory=list)
     tval: Optional[Union[int, "Memory", tuple["Memory", int]]] = None  # expected stval/mtval (0 or None = skip check)
-    htval: Optional[Union[int, "Memory", tuple["Memory", int]]] = None  # expected htval/mtval2 (0 or None = skip check)
+    # expected htval/mtval2 (0 or None = skip check); PteRef for implicit VS-stage walk faults
+    htval: Optional[Union[int, "Memory", tuple["Memory", int], "PteRef"]] = None
     gva_check: bool = False  # when True, trap handler verifies mstatus/hstatus.GVA is set
     expected_handler_mode: ExceptionHandlerMode = ExceptionHandlerMode.ANY
     # When True, the OS trap handler validates only the cause, not the faulting
@@ -90,7 +91,8 @@ class AssertFetchException(TestStep):
     target: Any = None
     cause: Optional[ExceptionCause] = None
     tval: Optional[Union[int, "Memory", tuple["Memory", int]]] = None  # expected stval/mtval (0 or None = skip check)
-    htval: Optional[Union[int, "Memory", tuple["Memory", int]]] = None  # expected htval/mtval2 (0 or None = skip check)
+    # expected htval/mtval2 (0 or None = skip check); PteRef for implicit VS-stage walk faults
+    htval: Optional[Union[int, "Memory", tuple["Memory", int], "PteRef"]] = None
     gva_check: bool = False  # when True, trap handler verifies mstatus/hstatus.GVA is set
     expected_handler_mode: ExceptionHandlerMode = ExceptionHandlerMode.ANY
     # Expected trap-entry privilege state, checked by the OS trap handler when the
@@ -133,6 +135,26 @@ class AssertNotEqual(TestStep):
 
     src1: Any = None
     src2: Any = None
+
+
+@dataclass(frozen=True)
+class AssertReadChanges(TestStep):
+    """
+    Asserts that re-executing a read returns a value different from an earlier read.
+
+    The read ``op`` is re-executed up to ``max_reads`` times and stops at the first value that
+    differs from ``src``; the test fails only if all ``max_reads`` reads equal ``src``. Counters
+    such as ``time`` advance at a platform-defined rate, so a fixed instruction gap between two
+    reads does not guarantee that one tick has elapsed.
+
+    :param src: Earlier read step to compare against
+    :param op: Read instruction to re-execute, e.g. ``"rdtime"``
+    :param max_reads: Maximum number of reads before the assertion fails
+    """
+
+    src: Any = None
+    op: str = "rdtime"
+    max_reads: int = 32
 
 
 @dataclass(frozen=True)

@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .step import TestStep
-from .memory import Memory, CodePage, ModifyPte, ReadPTE, WritePTE, RequestPmpRegion
+from .memory import Memory, CodePage, ModifyPte, PmaSpec, PmpSpec, PteRef, ReadPTE, WritePTE
 from .conditional_block import ConditionalBlock
 from .call import Call
-from .arithmetic import Arithmetic, LoadImmediateStep, LoadAddressStep, LoadPhysicalAddress
+from .arithmetic import Arithmetic, LoadImmediateStep, LoadAddress
 from .retrieve_address import RetrieveAddress
 from .load_store import MemoryOp, Load, Store, MemAccess, HLoad, HXLoad, HStore
 from .csr import CsrWrite, CsrRead, CsrDirectAccess
 from .envcfg import EnableEnvCfg
-from .assertion import AssertEqual, AssertNotEqual, AssertException, AssertFetchException
+from .assertion import AssertEqual, AssertNotEqual, AssertReadChanges, AssertException, AssertFetchException
 from .hart import Hart, HartExit
 from .miscellaneous import Directive, SetWaitTimeout
 from .counters import AssignRandomEventToCounter
@@ -58,11 +58,13 @@ __all__ = [
     "MemoryOp",
     "CodePage",
     "ModifyPte",
+    "PmaSpec",
+    "PmpSpec",
+    "PteRef",
     "ReadPTE",
     "WritePTE",
     "Call",
     "TestStep",
-    "RequestPmpRegion",
     "Call",
     "MemAccess",
     "Load",
@@ -73,8 +75,7 @@ __all__ = [
     "Memory",
     "Arithmetic",
     "LoadImmediateStep",
-    "LoadAddressStep",
-    "LoadPhysicalAddress",
+    "LoadAddress",
     "RetrieveAddress",
     "CsrWrite",
     "CsrRead",
@@ -82,6 +83,7 @@ __all__ = [
     "EnableEnvCfg",
     "AssertEqual",
     "AssertNotEqual",
+    "AssertReadChanges",
     "AssertException",
     "AssertFetchException",
     "Hart",

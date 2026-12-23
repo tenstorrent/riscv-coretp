@@ -4,7 +4,15 @@
 from dataclasses import dataclass, field
 from typing import Optional, Union
 
-from .step import TestStep, Memory
+from .step import TestStep, Memory, PteRef
+
+
+@dataclass(frozen=True)
+class PteRefInput:
+    """``StepIR`` input form of a :class:`~coretp.step.PteRef`, with ``memory`` as its StepIR id."""
+
+    memory: str
+    level: int
 
 
 @dataclass(frozen=True)
@@ -35,7 +43,7 @@ class StepIR:
     """
 
     id: str
-    inputs: list[Union[str, int, tuple]]  # strings are other StepIR ids, ints are immediate values, tuples are (id, offset) pairs
+    inputs: list[Union[str, int, tuple, PteRefInput]]  # strings are other StepIR ids, ints are immediate values, tuples are (id, offset) pairs, PteRefInput is a PteRef
     code: list["StepIR"] = field(default_factory=list)
     step: Optional[TestStep] = None
 
@@ -83,6 +91,10 @@ class _IrBuilder:
                         if isinstance(x, TestStep) and id(x) not in self.step_ids:
                             raise ValueError(f"Dependency {x} not in steps list; missing from StepIR input. Ensure step was added to steps list")
                     inputs.extend([self.step_ids.get(id(x), x) for x in val])
+                elif isinstance(val, PteRef):
+                    if id(val.memory) not in self.step_ids:
+                        raise ValueError(f"PteRef memory {val.memory} not in steps list. Ensure the Memory step was added to steps list")
+                    inputs.append(PteRefInput(memory=self.step_ids[id(val.memory)], level=val.level))
                 elif isinstance(val, tuple):
                     mem, offset = val
                     inputs.append((self.step_ids.get(id(mem), mem), offset))

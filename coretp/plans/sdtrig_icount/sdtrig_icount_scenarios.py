@@ -797,10 +797,15 @@ def SID_SDTRIG_I013():
     comment = Comment(comment="icount pending cleared on fire across various flows")
     sel = SelectTrigger(index=8)
 
-    # Same-mode fire -> pending cleared (cfg moved into code list, A2)
+    # Same-mode fire -> pending cleared (cfg moved into code list, A2).
+    # The nop is the instruction count=1 counts, so the breakpoint lands on the
+    # exit jump after it, as in SID_SDTRIG_I007. Reading tdata1 as that counted
+    # step would sample it before the fire (pending still 0), and the handler
+    # returns past the read with its t2 clobbered. rd_after_fire runs as its
+    # own step once the fire has completed.
     cfg = ConfigureIcountTrigger(index=8, count=1, action=TriggerAction.BREAKPOINT, priv_mode=("m",))
+    assert_fire = AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[cfg, Directive(directive="nop")])
     rd_after_fire = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
-    assert_fire = AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[cfg, rd_after_fire])
     pending_mask = LoadImmediateStep(imm=(1 << 8))
     masked = Arithmetic(op="and", src1=rd_after_fire, src2=pending_mask)
     zero = LoadImmediateStep(imm=0)
@@ -824,6 +829,7 @@ def SID_SDTRIG_I013():
             comment,
             sel,
             assert_fire,
+            rd_after_fire,
             pending_mask,
             masked,
             zero,
@@ -1372,60 +1378,186 @@ def SID_SDTRIG_I024():
     )
 
 
-# TODO(sdtrig_icount): Re-enable once the testplan has a programmatic
-# mode-switch helper. The scenario relies on a bare `ecall` Directive to
-# transition from M to U, but the framework's syscall handler routes ecalls
-# by x31 (e.g. 0xf0001003 for switch-to-user) and a bare ecall doesn't set
-# x31, so it falls through to the unexpected-exception check. The
-# `wr_retarget` and `mprv` sub-scenarios also need the same helper.
-# @sdtrig_icount_scenario
+@sdtrig_icount_scenario
 def SID_SDTRIG_I026():
     """
-    Test matching priv mode changes via tdata1 write, xstatus changes (effective
-    priv mode), ecall and xret with small count value.
-    count = pick_all {0, 1, random small value}
-    Matching priv mode change = {tdata1 write, xstatus change, ecall, xret}
-    Cross with different instruction types:
-      1. count=0 pending=1 x priv modes x switching via ecall/mstatus writes
-      2. change matching priv mode via tdata1 write between count decrements
-      3. Enable icount for different effective priv modes by changing
-         mstatus.{mpp, mprv, mpv}
+    count=0, pending=1 armed by an M-mode tdata1 write, then xret into the
+    matching mode. The trigger must fire before the first instruction retires
+    in that mode, then clear pending and set hit.
     """
-    comment = Comment(comment="icount behavior across priv-mode changes (tdata1 write / xstatus / ecall / xret)")
-    sel = SelectTrigger(index=8)
+    comment = Comment(comment="icount count=0 pending=1 armed in M; fires on first instr after xret into S/U")
 
-    # Scenario 1: count=0, pending=1, switch modes via ecall -> trigger fires on first instr of new matching mode
-    set_pending = build_tdata1_icount(count=0, action=TriggerAction.BREAKPOINT, priv_mode=("u",), pending=1)
-    wr_pending = WriteTriggerCsr(csr_name="tdata1", value=set_pending, direct_write=True)
-    ecall_to_u = Directive(directive="ecall")
-    first_u_instr = Directive(directive="nop")
-    assert_fire_u = AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[first_u_instr])
+    # The M-helper's csrw tdata1 + xret is the arming path; M does not match.
+    cfg = ConfigureIcountTrigger(index=ICOUNT_SLOT, count=0, pending=1, action=TriggerAction.BREAKPOINT)
+    # One instruction: a late fire lands in the assertion's failure path.
+    assert_fire = AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[cfg, Directive(directive="addi x0, x0, 0")])
 
-    # Scenario 2: change matching priv mode via tdata1 write between decrements.
-    # cfg_initial moved into AssertException.code (A2).
-    cfg_initial = ConfigureIcountTrigger(index=8, count=3, action=TriggerAction.BREAKPOINT, priv_mode=("m",))
-    retarget_to_u = build_tdata1_icount(count=1, action=TriggerAction.BREAKPOINT, priv_mode=("u",))
-    wr_retarget = WriteTriggerCsr(csr_name="tdata1", value=retarget_to_u, direct_write=True)
-    mprv_bit = LoadImmediateStep(imm=(1 << 17))
-    assert_retargeted = AssertException(cause=ExceptionCause.BREAKPOINT, skip_pc_check=True, code=[cfg_initial, mprv_bit])
-
-    # Scenario 3: mstatus.mpp/mprv/mpv drive effective priv mode for icount match
-    set_mprv = CsrWrite(csr_name="mstatus", set_mask=mprv_bit, direct_write=True)
+    rd_after = ReadTriggerCsr(csr_name="tdata1", direct_read=False)
+    hit_pending_mask = LoadImmediateStep(imm=(1 << 24) | (1 << 8))
+    masked = Arithmetic(op="and", src1=rd_after, src2=hit_pending_mask)
+    hit_only = LoadImmediateStep(imm=(1 << 24))
+    assert_hit_no_pending = AssertEqual(src1=masked, src2=hit_only)
 
     return TestScenario.from_steps(
         id="29",
         name="SID_SDTRIG_I026",
-        description="icount across priv-mode changes via tdata1/xstatus/ecall/xret",
-        env=TestEnvCfg(priv_modes=[PrivilegeMode.M, PrivilegeMode.U], virtualized=[False]),
+        description="icount count=0 pending=1 set in M fires on first matching instr after xret",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S, PrivilegeMode.U], virtualized=[False, True]),
         steps=[
             comment,
+            assert_fire,
+            rd_after,
+            hit_pending_mask,
+            masked,
+            hit_only,
+            assert_hit_no_pending,
+        ],
+    )
+
+
+_ICOUNT_COUNT_MASK = 0x3FFF << 10
+_ICOUNT_M_BIT = 1 << 9
+_ICOUNT_S_BIT = 1 << 7
+_XLEN_MASK = (1 << 64) - 1
+
+
+@sdtrig_icount_scenario
+def SID_SDTRIG_I026_RETARGET():
+    """
+    Change the matching priv mode with a tdata1 write between decrements.
+    Count down in M, retarget to S (count must freeze while M keeps
+    executing), then retarget back to M (count must resume).
+    """
+    comment = Comment(comment="icount: retarget matching mode via tdata1 write; count freezes off-mode, resumes on-mode")
+
+    # Large enough that no stage reaches 0.
+    armed_count = 1000
+    sel = SelectTrigger(index=ICOUNT_SLOT)
+    arm = WriteTriggerCsr(csr_name="tdata1", value=build_tdata1_icount(count=armed_count, action=TriggerAction.BREAKPOINT, priv_mode=("m",)), direct_write=True)
+    count_mask = LoadImmediateStep(imm=_ICOUNT_COUNT_MASK)
+    armed = LoadImmediateStep(imm=armed_count << 10)
+    clear_m = LoadImmediateStep(imm=~_ICOUNT_M_BIT & _XLEN_MASK)
+    clear_s = LoadImmediateStep(imm=~_ICOUNT_S_BIT & _XLEN_MASK)
+    m_bit = LoadImmediateStep(imm=_ICOUNT_M_BIT)
+    s_bit = LoadImmediateStep(imm=_ICOUNT_S_BIT)
+
+    # Stage 1: m matches, count decrements.
+    run_m = [Directive(directive="nop") for _ in range(4)]
+    rd_m = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+    cnt_m = Arithmetic(op="and", src1=rd_m, src2=count_mask)
+    assert_decremented = AssertNotEqual(src1=cnt_m, src2=armed)
+
+    # Stage 2: retarget to s with the read-back count; M no longer matches.
+    m_cleared = Arithmetic(op="and", src1=rd_m, src2=clear_m)
+    to_s = Arithmetic(op="or", src1=m_cleared, src2=s_bit)
+    wr_to_s = WriteTriggerCsr(csr_name="tdata1", value=to_s, direct_write=True)
+    run_off = [Directive(directive="nop") for _ in range(4)]
+    rd_s = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+    cnt_s = Arithmetic(op="and", src1=rd_s, src2=count_mask)
+    assert_frozen = AssertEqual(src1=cnt_s, src2=cnt_m)
+
+    # Stage 3: retarget back to m; count resumes.
+    s_cleared = Arithmetic(op="and", src1=rd_s, src2=clear_s)
+    to_m = Arithmetic(op="or", src1=s_cleared, src2=m_bit)
+    wr_to_m = WriteTriggerCsr(csr_name="tdata1", value=to_m, direct_write=True)
+    run_on = [Directive(directive="nop") for _ in range(4)]
+    rd_m2 = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+    cnt_m2 = Arithmetic(op="and", src1=rd_m2, src2=count_mask)
+    assert_resumed = AssertNotEqual(src1=cnt_m2, src2=cnt_s)
+
+    disarm = WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=True)
+
+    return TestScenario.from_steps(
+        id="35",
+        name="SID_SDTRIG_I026_RETARGET",
+        description="icount retarget via tdata1 write: count freezes in non-matching mode, resumes when matching again",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M]),
+        steps=[
+            comment,
+            count_mask,
+            armed,
+            clear_m,
+            clear_s,
+            m_bit,
+            s_bit,
             sel,
-            wr_pending,
-            ecall_to_u,
-            assert_fire_u,
-            wr_retarget,
-            assert_retargeted,
-            set_mprv,
+            arm,
+            *run_m,
+            rd_m,
+            cnt_m,
+            assert_decremented,
+            m_cleared,
+            to_s,
+            wr_to_s,
+            *run_off,
+            rd_s,
+            cnt_s,
+            assert_frozen,
+            s_cleared,
+            to_m,
+            wr_to_m,
+            *run_on,
+            rd_m2,
+            cnt_m2,
+            assert_resumed,
+            disarm,
+        ],
+    )
+
+
+@sdtrig_icount_scenario
+def SID_SDTRIG_I026_MSTATUS():
+    """
+    mstatus.{mpp, mprv, mpv} do not change the mode icount matches on.
+    A pending=1 trigger for s/u/vs/vu must not fire while M executes with
+    MPRV=1, MPV=1, MPP=S; only an actual mode change (I026) fires it.
+    """
+    comment = Comment(comment="icount: MPRV/MPV/MPP do not make M-mode instructions match s/u/vs/vu")
+
+    sel = SelectTrigger(index=ICOUNT_SLOT)
+    saved_mstatus = CsrRead(csr_name="mstatus", direct_read=True)
+    arm = WriteTriggerCsr(
+        csr_name="tdata1",
+        value=build_tdata1_icount(count=0, action=TriggerAction.BREAKPOINT, priv_mode=("s", "u", "vs", "vu"), pending=1),
+        direct_write=True,
+    )
+    mpp_mask = LoadImmediateStep(imm=3 << 11)
+    eff_bits = LoadImmediateStep(imm=(1 << 39) | (1 << 17) | (1 << 11))  # MPV, MPRV, MPP=S
+    clear_mpp = CsrWrite(csr_name="mstatus", clear_mask=mpp_mask, direct_write=True)
+    set_eff = CsrWrite(csr_name="mstatus", set_mask=eff_bits, direct_write=True)
+    # No memory accesses while MPRV=1.
+    run_m = [Directive(directive="nop") for _ in range(4)]
+    restore = CsrWrite(csr_name="mstatus", value=saved_mstatus, direct_write=True)
+
+    rd = ReadTriggerCsr(csr_name="tdata1", direct_read=True)
+    hit_pending_mask = LoadImmediateStep(imm=(1 << 24) | (1 << 8))
+    masked = Arithmetic(op="and", src1=rd, src2=hit_pending_mask)
+    pending_only = LoadImmediateStep(imm=(1 << 8))
+    assert_not_fired = AssertEqual(src1=masked, src2=pending_only)
+    disarm = WriteTriggerCsr(csr_name="tdata1", value=0, direct_write=True)
+
+    return TestScenario.from_steps(
+        id="36",
+        name="SID_SDTRIG_I026_MSTATUS",
+        description="icount pending for s/u/vs/vu does not fire in M with MPRV/MPV/MPP set",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M]),
+        steps=[
+            comment,
+            mpp_mask,
+            eff_bits,
+            sel,
+            saved_mstatus,
+            arm,
+            clear_mpp,
+            set_eff,
+            *run_m,
+            restore,
+            rd,
+            hit_pending_mask,
+            masked,
+            pending_only,
+            assert_not_fired,
+            disarm,
         ],
     )
 

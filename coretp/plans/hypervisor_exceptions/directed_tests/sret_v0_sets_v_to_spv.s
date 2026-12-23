@@ -21,10 +21,10 @@
 ;#test.summary
 ;#test.summary    One excursion per row, four in all:
 ;#test.summary
-;#test.summary      1. syscall 0xf0001002 leaves the guest for HS (V=0)
+;#test.summary      1. syscall OS_SWITCH_TO_SUPER leaves the guest for HS (V=0)
 ;#test.summary      2. at HS, program hstatus.SPV, sstatus.SPP and sepc, then SRET
 ;#test.summary      3. the landing pad reads a CSR whose outcome names the mode it is in
-;#test.summary      4. syscall 0xf0001004 returns to the test
+;#test.summary      4. syscall OS_RETURN_TO_TEST_MODE returns to the test
 ;#test.summary
 ;#test.summary    The witness is a csrr whose legality differs across all four modes, so no
 ;#test.summary    landing can be mistaken for another:
@@ -48,8 +48,7 @@
 # s register, so it survives the trip out of the guest.
 .macro HV_EXCURSION routine
     la s11, \routine
-    li x31, 0xf0001002                      # to HS (V=0); continues at hv_hs_entry
-    ecall
+    OS_SWITCH_TO_SUPER  # to HS (V=0); continues at hv_hs_entry
 .endm
 
 test_setup:
@@ -81,7 +80,7 @@ test_cleanup:
     ;#test_passed()
 
 #####################
-# The V=0 half of the test. Syscall 0xf0001002 clears mstatus.MPV and lands at the base of
+# The V=0 half of the test. Syscall OS_SWITCH_TO_SUPER clears mstatus.MPV and lands at the base of
 # .code_super_0 -- not back at the ecall -- so the whole HS-mode side lives on this page,
 # entered through s11. Landing pads for the two u=0 modes follow it here; the u=1 pads are
 # in .code_user_0. Both sections are mapped in every page map, at both stages.
@@ -133,14 +132,12 @@ hv_vs_probe:
     csrr t0, hstatus
     ;#test_failed()                         # the read above had to trap; it did not
 hv_vs_done:
-    li x31, 0xf0001004                      # back to the test's own mode
-    ecall
+    OS_RETURN_TO_TEST_MODE  # back to the test's own mode
 
 # HS: hstatus is readable only at V=0, and only at S privilege or above.
 hv_pad_hs:
     csrr t0, hstatus
-    li x31, 0xf0001004
-    ecall
+    OS_RETURN_TO_TEST_MODE
 
 .section .code_user_0, "ax"
 
@@ -150,8 +147,7 @@ hv_pad_vu:
     csrr t0, sstatus
     ;#test_failed()                         # the read above had to trap; it did not
 hv_vu_done:
-    li x31, 0xf0001004
-    ecall
+    OS_RETURN_TO_TEST_MODE
 
 # U with V=0: the same access is a plain illegal instruction, which is what separates this
 # landing from the VU one.
@@ -159,5 +155,4 @@ hv_pad_u:
     csrr t0, sstatus
     ;#test_failed()                         # the read above had to trap; it did not
 hv_u_done:
-    li x31, 0xf0001004
-    ecall
+    OS_RETURN_TO_TEST_MODE

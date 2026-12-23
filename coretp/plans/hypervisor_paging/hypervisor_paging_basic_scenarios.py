@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PmpAttribute, PteLevel, ExceptionHandlerMode
+from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PteLevel, ExceptionHandlerMode
 from coretp.step import (
     TestStep,
     Memory,
@@ -18,7 +18,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     Comment,
     Directive,
     ModifyPte,
@@ -33,7 +32,6 @@ from coretp.step import (
     ConditionalBlock,
     System,
     SetWaitTimeout,
-    RequestPmpRegion,
     HLoad,
     HXLoad,
     HStore,
@@ -1503,6 +1501,57 @@ def SID_HPBVMS_009_hsmode_hld_hst_spvp1():
 
 
 @hypervisor_paging_basic_scenario
+def SID_HPBVMS_009_gstage_walk_sbe():
+    """
+    G-stage page-table walks use mstatus.SBE, not hstatus.VSBE: G-stage tables are HS-level
+    structures (norm:mstatus_sbe_implicit); VSBE covers only VS-level ones (norm:hstatus-vsbe_op).
+
+    With VS-stage Bare, SBE=0 and VSBE=1, an HLV from HS-mode walks the little-endian G-stage
+    tables and loads the page. The word is byte-symmetric, so its value does not depend on VSBE.
+
+    Where hstatus.VSBE is read-only zero the walk is little-endian either way.
+
+    Pseudocode:
+    Store(mem, 0x11222211)
+    SupervisorCode([csrs hstatus, VSBE; hfence.gvma x0, x0; v = hlv.wu mem; csrc hstatus, VSBE])
+    AssertEqual(v, 0x11222211)
+    """
+    word = 0x11222211
+    vrwad = PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=vrwad, leaf_gleaf_flags=vrwad)
+    value = LoadImmediateStep(imm=word)
+    vsbe = LoadImmediateStep(imm=1 << 5)
+    hlv = HLoad(memory=mem, op="hlv.wu")
+    return TestScenario.from_steps(
+        id="26",
+        name="SID_HPBVMS_009_gstage_walk_sbe",
+        description="HLV with SBE=0, VSBE=1 walks the little-endian G-stage page tables",
+        env=TestEnvCfg(
+            paging_modes=[PagingMode.DISABLED],
+            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            priv_modes=[PrivilegeMode.S],
+            virtualized=[True],
+        ),
+        steps=[
+            mem,
+            value,
+            Store(memory=mem, value=value, op="sw"),
+            Comment(comment="HS-mode, VSBE=1: hfence.gvma so the HLV walks the G-stage tables"),
+            SupervisorCode(
+                code=[
+                    vsbe,
+                    CsrDirectAccess(op="csrrs", csr_name="hstatus", src1=vsbe, target_is_x0=True),
+                    Arithmetic(op="hfence.gvma", src1=0, src2=0),
+                    hlv,
+                    CsrDirectAccess(op="csrrc", csr_name="hstatus", src1=vsbe, target_is_x0=True),
+                ]
+            ),
+            AssertEqual(src1=hlv, src2=value),
+        ],
+    )
+
+
+@hypervisor_paging_basic_scenario
 def SID_HPBVMS_013():
     """Cover 2-level PTW with page boundary crossing - both pages 4K."""
     rw_flags = PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY
@@ -1863,4 +1912,72 @@ def SID_HPBVMS_027():
             comment_iside,
             call_op,
         ],
+    )
+
+
+def _hlv_hsv_endianness_steps(csr: str, bit: int, spvp: bool) -> list[TestStep]:
+    """In HS, with ``csr`` bit ``bit`` set: ``hlv.wu`` of a word VS stored little-endian, then ``hsv.w`` of it back.
+
+    Both are big-endian when the bit reads 1 and little-endian where it is read-only zero.
+    """
+    le, be = 0x11223344, 0x44332211
+    mem = Memory(size=0x1000)
+    word = LoadImmediateStep(imm=le)
+    spvp_mask = LoadImmediateStep(imm=1 << 8)
+    bit_mask = LoadImmediateStep(imm=1 << bit)
+    hlv = HLoad(memory=mem, op="hlv.wu")
+    clear = CsrDirectAccess(op="csrrc", csr_name=csr, src1=bit_mask)
+    in_hs = SupervisorCode(
+        code=[
+            spvp_mask,
+            CsrDirectAccess(op="csrrs" if spvp else "csrrc", csr_name="hstatus", src1=spvp_mask),
+            bit_mask,
+            CsrDirectAccess(op="csrrs", csr_name=csr, src1=bit_mask),
+            hlv,
+            HStore(memory=mem, value=word, op="hsv.w"),
+            clear,
+        ]
+    )
+    reread = Load(memory=mem, op="lwu")
+    # expected = le + bit * (be - le)
+    shifted = Arithmetic(op="srli", src1=clear, src2=bit)
+    set_bit = Arithmetic(op="andi", src1=shifted, src2=1)
+    swap = LoadImmediateStep(imm=be - le)
+    delta = Arithmetic(op="mul", src1=set_bit, src2=swap)
+    expected = Arithmetic(op="add", src1=word, src2=delta)
+    return [
+        Comment(comment=f"HLV/HSV data endianness from {csr} bit {bit}, hstatus.SPVP = {int(spvp)}"),
+        mem,
+        word,
+        Store(memory=mem, value=word, op="sw"),
+        in_hs,
+        reread,
+        shifted,
+        set_bit,
+        swap,
+        delta,
+        expected,
+        AssertEqual(src1=hlv, src2=expected),
+        AssertEqual(src1=reread, src2=expected),
+    ]
+
+
+@hypervisor_paging_basic_scenario
+def SID_HPBVMS_044():
+    """
+    HLV/HSV data use the endianness of their effective mode (``norm:hlsv_priv``):
+    hstatus.VSBE for VS (SPVP = 1), vsstatus.UBE for VU (SPVP = 0), not that of HS.
+    VS-stage bare: with VSBE = 1 VS-stage page-table walks are big-endian too.
+    """
+    return TestScenario.from_steps(
+        id="48",
+        name="SID_HPBVMS_044",
+        description="HLV/HSV data endianness follows hstatus.VSBE / vsstatus.UBE",
+        env=TestEnvCfg(
+            paging_modes=[PagingMode.DISABLED],
+            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            priv_modes=[PrivilegeMode.S],
+            virtualized=[True],
+        ),
+        steps=_hlv_hsv_endianness_steps("hstatus", 5, spvp=True) + _hlv_hsv_endianness_steps("vsstatus", 6, spvp=False),
     )

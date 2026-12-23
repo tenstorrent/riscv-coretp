@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PmpAttribute, PteLevel, ExceptionHandlerMode
+from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PteFrame, PteLevel, ExceptionHandlerMode
 from coretp.step import (
     TestStep,
     Memory,
@@ -18,7 +18,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     Comment,
     Directive,
     ModifyPte,
@@ -29,11 +28,12 @@ from coretp.step import (
     HartExit,
     MachineCode,
     SupervisorCode,
+    PmpSpec,
+    PteRef,
     UserCode,
     ConditionalBlock,
     System,
     SetWaitTimeout,
-    RequestPmpRegion,
     HLoad,
     HXLoad,
     HStore,
@@ -298,6 +298,58 @@ def SID_HPBVMS_029_vu_vs_nonleaf_gleaf():
             virtualized=[True],
         ),
         steps=_a_bit_scenario_steps("nonleaf_gleaf"),
+    )
+
+
+@hypervisor_paging_a_bit_scenario
+def SID_HPBVMS_029_gstage_before_pmp():
+    """
+    A VS-stage A-bit update is G-stage translated, and write-checked, before PMP checks it: the PTE
+    address is a guest physical address (norm:H_vm_gstagetrans, norm:H_vm_gpapriv), and PMP applies
+    to the supervisor physical address that translation yields (norm:H_pmp).
+
+    The VS leaf PTE has A=0 (hardware update, ADUE), the G-stage maps the VS page tables read-only and
+    the table holding the VS leaf PTE sits in a PMP read-only region. A load must take a
+    LOAD_GUEST_PAGE_FAULT with htval = the leaf PTE's GPA >> 2.
+
+    Pseudocode:
+    CsrWrite(menvcfg, set_mask=ADUE); CsrWrite(henvcfg, set_mask=ADUE)
+    mem = Memory(flags=VRWAD, exclude_flags=ACCESSED, leaf_gleaf_flags=VRWAD,
+                 nonleaf_gleaf_flags=VRAD, nonleaf_gleaf_exclude_flags=WRITE,
+                 pte_pmp={PteFrame.LEAF: PmpSpec(write=False, execute=False)})
+    AssertException(LOAD_GUEST_PAGE_FAULT, [Load(mem)], tval=mem, htval=PteRef(mem, 0))
+    """
+    adue = 1 << 61
+    vrad = PageFlags.VALID | PageFlags.READ | PageFlags.ACCESSED | PageFlags.DIRTY
+    vrwad = vrad | PageFlags.WRITE
+    mem = Memory(
+        size=0x1000,
+        page_size=PageSize.SIZE_4K,
+        flags=vrwad,
+        exclude_flags=PageFlags.ACCESSED,
+        leaf_gleaf_flags=vrwad,
+        nonleaf_gleaf_flags=vrad,
+        nonleaf_gleaf_exclude_flags=PageFlags.WRITE,
+        modify=True,
+        pte_pmp={PteFrame.LEAF: PmpSpec(write=False, execute=False)},
+    )
+    return TestScenario.from_steps(
+        id="22",
+        name="SID_HPBVMS_029_gstage_before_pmp",
+        description="VS-stage A-bit update through a read-only G-stage mapping of a PMP read-only page table raises LOAD_GUEST_PAGE_FAULT",
+        env=TestEnvCfg(
+            paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            priv_modes=[PrivilegeMode.S, PrivilegeMode.U],
+            virtualized=[True],
+        ),
+        steps=[
+            CsrWrite(csr_name="menvcfg", set_mask=adue),
+            CsrWrite(csr_name="henvcfg", set_mask=adue),
+            mem,
+            Comment(comment="The A-bit update fails G-stage translation before PMP"),
+            AssertException(cause=ExceptionCause.LOAD_GUEST_PAGE_FAULT, code=[Load(memory=mem)], tval=mem, htval=PteRef(memory=mem, level=0)),
+        ],
     )
 
 

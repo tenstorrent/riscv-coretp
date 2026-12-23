@@ -3,9 +3,30 @@
 
 from coretp import TestScenario, TestEnvCfg
 from coretp.rv_enums import PageSize, PageFlags, PrivilegeMode, ExceptionCause
-from coretp.step import Memory, Load, CodePage, Arithmetic, CsrWrite, CsrRead, AssertException, AssertEqual, AssertNotEqual, LoadImmediateStep, LoadAddressStep, Directive, System, Comment
+from coretp.step import Memory, Load, CodePage, Arithmetic, CsrWrite, CsrRead, AssertException, AssertEqual, LoadImmediateStep, Directive, System, Comment
 
 from . import hypervisor_scenario
+
+
+# henvcfgh and htimedeltah exist only when XLEN=32. TestEnvCfg defaults to
+# XLEN=64, so they must not be included in these RV64 scenarios.
+H_CSRS_RV64 = [
+    "hstatus",
+    "hedeleg",
+    "hideleg",
+    "hvip",
+    "hip",
+    "hie",
+    "hgeip",
+    "hgeie",
+    "henvcfg",
+    "hcounteren",
+    "htimedelta",
+    "htval",
+    "htinst",
+    "hgatp",
+]
+H_CSRS_READ_ONLY = {"hgeip"}
 
 
 def test_env(priv: str, virtualized: bool = True) -> TestEnvCfg:
@@ -39,14 +60,14 @@ def SID_HPMODE_001():
     h_bit_mask = LoadImmediateStep(imm=0x80)
     h_bit_value = Arithmetic(op="and", src1=misa_read, src2=h_bit_mask)
     check_misa = AssertEqual(src1=h_bit_value, src2=h_bit_mask)
+    # hstatus is WARL and may be zero out of reset; only require that the
+    # read is architecturally legal in HS (SID_HPCSR_001 covers RMW).
     hstatus_val = CsrRead(csr_name="hstatus")
-    expected_zero = LoadImmediateStep(imm=0)
-    assert_not_equal = AssertNotEqual(src1=hstatus_val, src2=expected_zero)
 
     return TestScenario.from_steps(
         id="SID_HPMODE_001",
         name="SID_HPMODE_001",
-        description="MISA[7] Hypervisor extension is set; hstatus is readable and nonzero",
+        description="MISA[7] Hypervisor extension is set; hstatus is readable from HS",
         env=test_env("S", virtualized=False),
         steps=[
             comment_1,
@@ -55,8 +76,6 @@ def SID_HPMODE_001():
             h_bit_value,
             check_misa,
             hstatus_val,
-            expected_zero,
-            assert_not_equal,
         ],
     )
 
@@ -66,17 +85,16 @@ def SID_HPCSR_001():
     """
     Make sure all H-CSRs are accessible from HS mode
     """
-    # List of all hypervisor CSRs to test
-    h_csrs = ["hstatus", "hedeleg", "hideleg", "hvip", "hip", "hie", "hgeip", "hgeie", "henvcfg", "henvcfgh", "hcounteren", "htimedelta", "htimedeltah", "htval", "htinst", "hgatp"]
-
     steps = []
 
     comment_2 = Comment(comment="For each CSR, read, write back, read again, and verify")
     steps.append(comment_2)
 
-    for csr in h_csrs:
+    for csr in H_CSRS_RV64:
         val = CsrRead(csr_name=csr)
         steps.append(val)
+        if csr in H_CSRS_READ_ONLY:
+            continue
         steps.append(CsrWrite(csr_name=csr, value=val, direct_write=True))
         readback = CsrRead(csr_name=csr, direct_read=True)
         steps.append(readback)
@@ -97,17 +115,16 @@ def SID_HPCSR_002():
     """
     Make sure all H-CSRs are accessible from M mode
     """
-    # List of all hypervisor CSRs to test
-    h_csrs = ["hstatus", "hedeleg", "hideleg", "hvip", "hip", "hie", "hgeip", "hgeie", "henvcfg", "henvcfgh", "hcounteren", "htimedelta", "htimedeltah", "htval", "htinst", "hgatp"]
-
     steps = []
 
     comment_2 = Comment(comment="For each CSR, read, write back, read again, and verify")
     steps.append(comment_2)
 
-    for csr in h_csrs:
+    for csr in H_CSRS_RV64:
         val = CsrRead(csr_name=csr)
         steps.append(val)
+        if csr in H_CSRS_READ_ONLY:
+            continue
         steps.append(CsrWrite(csr_name=csr, value=val, direct_write=True))
         readback = CsrRead(csr_name=csr, direct_read=True)
         steps.append(readback)
@@ -126,24 +143,21 @@ def SID_HPCSR_002():
 @hypervisor_scenario
 def SID_HPCSR_003():
     """
-    Make sure accessing all H-CSRs takes an illegal trap in VS mode
+    Make sure accessing all H-CSRs takes a virtual-instruction trap in VS mode
     """
-    # List of all hypervisor CSRs to test
-    h_csrs = ["hstatus", "hedeleg", "hideleg", "hvip", "hip", "hie", "hgeip", "hgeie", "henvcfg", "henvcfgh", "hcounteren", "htimedelta", "htimedeltah", "htval", "htinst", "hgatp"]
-
     steps = []
 
-    comment_2 = Comment(comment="For each CSR, attempt to access and expect illegal instruction exception")
+    comment_2 = Comment(comment="For each CSR, attempt to access and expect virtual instruction exception")
     steps.append(comment_2)
 
-    for csr in h_csrs:
-        assert_exception = AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[CsrRead(csr_name=csr, direct_read=True)])
+    for csr in H_CSRS_RV64:
+        assert_exception = AssertException(cause=ExceptionCause.VIRTUAL_INSTRUCTION, code=[CsrRead(csr_name=csr, direct_read=True)])
         steps.append(assert_exception)
 
     return TestScenario.from_steps(
         id="44",
         name="SID_HPCSR_003",
-        description="Make sure accessing all H-CSRs takes an illegal trap in VS mode",
+        description="Make sure accessing all H-CSRs takes a virtual-instruction trap in VS mode",
         env=test_env("S", virtualized=True),
         steps=steps,
     )
@@ -152,24 +166,21 @@ def SID_HPCSR_003():
 @hypervisor_scenario
 def SID_HPCSR_004():
     """
-    Make sure accessing all H-CSRs takes an illegal trap in VU mode
+    Make sure accessing all H-CSRs takes a virtual-instruction trap in VU mode
     """
-    # List of all hypervisor CSRs to test
-    h_csrs = ["hstatus", "hedeleg", "hideleg", "hvip", "hip", "hie", "hgeip", "hgeie", "henvcfg", "henvcfgh", "hcounteren", "htimedelta", "htimedeltah", "htval", "htinst", "hgatp"]
-
     steps = []
 
-    comment_2 = Comment(comment="For each CSR, attempt to access and expect illegal instruction exception")
+    comment_2 = Comment(comment="For each CSR, attempt to access and expect virtual instruction exception")
     steps.append(comment_2)
 
-    for csr in h_csrs:
-        assert_exception = AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[CsrRead(csr_name=csr, direct_read=True)])
+    for csr in H_CSRS_RV64:
+        assert_exception = AssertException(cause=ExceptionCause.VIRTUAL_INSTRUCTION, code=[CsrRead(csr_name=csr, direct_read=True)])
         steps.append(assert_exception)
 
     return TestScenario.from_steps(
         id="60",
         name="SID_HPCSR_004",
-        description="Make sure accessing all H-CSRs takes an illegal trap in VU mode",
+        description="Make sure accessing all H-CSRs takes a virtual-instruction trap in VU mode",
         env=test_env("U", virtualized=True),
         steps=steps,
     )
@@ -180,15 +191,12 @@ def SID_HPCSR_005():
     """
     Make sure accessing all H-CSRs takes an illegal trap in HU mode
     """
-    # List of all hypervisor CSRs to test
-    h_csrs = ["hstatus", "hedeleg", "hideleg", "hvip", "hip", "hie", "hgeip", "hgeie", "henvcfg", "henvcfgh", "hcounteren", "htimedelta", "htimedeltah", "htval", "htinst", "hgatp"]
-
     steps = []
 
     comment_2 = Comment(comment="For each CSR, attempt to access and expect illegal instruction exception")
     steps.append(comment_2)
 
-    for csr in h_csrs:
+    for csr in H_CSRS_RV64:
         assert_exception = AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[CsrRead(csr_name=csr, direct_read=True)])
         steps.append(assert_exception)
 

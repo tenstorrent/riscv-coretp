@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PmpAttribute, PteLevel, ExceptionHandlerMode
+from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PteLevel, ExceptionHandlerMode
 from coretp.step import (
     TestStep,
     Memory,
@@ -18,7 +18,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     Comment,
     Directive,
     ModifyPte,
@@ -33,7 +32,6 @@ from coretp.step import (
     ConditionalBlock,
     System,
     SetWaitTimeout,
-    RequestPmpRegion,
     HLoad,
     HXLoad,
     HStore,
@@ -432,8 +430,9 @@ def SID_HPBVMS_033():
     RV64 vsatp: [63:60]=MODE, [59:44]=ASID(16b), [43:0]=PPN(44b)
     RV64 hgatp: [63:60]=MODE, [57:44]=VMID(14b), [43:0]=PPN(44b)
 
-    hgatp.PPN[1:0] are read-only zero (16 KiB root PT alignment); writes with
-    those bits set must read back cleared.
+    hgatp.PPN[1:0] always read as zeros in the paged G-stage modes (16 KiB root
+    PT alignment), and an implementation may extend that to Bare. Mode is Bare
+    here, so the readback is masked below bit 2 to accept either choice.
 
     Pseudocode:
     # --- vsatp: non-zero ASID only (Mode=Bare, PPN=0) ---
@@ -465,21 +464,24 @@ def SID_HPBVMS_033():
     AssertEqual(src1=hgatp_vmid_read, src2=hgatp_vmid_val)
 
     # --- hgatp: non-zero PPN only (Mode=Bare, VMID=0) ---
-    # PPN[1:0] are read-only zero, so expect them cleared on readback
+    # PPN[1:0] are implementation-defined in Bare, so mask them off
+    LoadImmediateStep(imm=~0x3)  # hgatp_ppn_lsb_mask
     Comment("hgatp: write Bare mode with non-zero PPN")
     LoadImmediateStep(imm=0x0000_000F_FFFF_FFFF)  # write PPN with LSBs set
     CsrWrite(csr_name="hgatp", value=hgatp_ppn_val)
     CsrRead(csr_name="hgatp")
-    LoadImmediateStep(imm=0x0000_000F_FFFF_FFFC)  # expected: PPN[1:0]=0
-    AssertEqual(src1=hgatp_ppn_read, src2=hgatp_ppn_expected)
+    Arithmetic(op="and", src1=hgatp_ppn_read, src2=hgatp_ppn_lsb_mask)
+    LoadImmediateStep(imm=0x0000_000F_FFFF_FFFC)  # expected: PPN[1:0] masked out
+    AssertEqual(src1=hgatp_ppn_masked, src2=hgatp_ppn_expected)
 
     # --- hgatp: non-zero VMID and PPN (Mode=Bare) ---
     Comment("hgatp: write Bare mode with non-zero VMID and PPN")
     LoadImmediateStep(imm=0x003F_FFFF_FFFF_FFFF)  # VMID=0x3FFF, PPN with LSBs set
     CsrWrite(csr_name="hgatp", value=hgatp_both_val)
     CsrRead(csr_name="hgatp")
-    LoadImmediateStep(imm=0x003F_FFFF_FFFF_FFFC)  # expected: PPN[1:0]=0
-    AssertEqual(src1=hgatp_both_read, src2=hgatp_both_expected)
+    Arithmetic(op="and", src1=hgatp_both_read, src2=hgatp_ppn_lsb_mask)
+    LoadImmediateStep(imm=0x003F_FFFF_FFFF_FFFC)  # expected: PPN[1:0] masked out
+    AssertEqual(src1=hgatp_both_masked, src2=hgatp_both_expected)
     """
     # ========== vsatp: non-zero ASID only (Mode=Bare, PPN=0) ==========
     comment_vsatp_asid = Comment(comment="vsatp: write Bare mode with non-zero ASID")
@@ -509,22 +511,28 @@ def SID_HPBVMS_033():
     hgatp_vmid_read = CsrRead(csr_name="hgatp")
     assert_hgatp_vmid = AssertEqual(src1=hgatp_vmid_read, src2=hgatp_vmid_val)
 
+    # The spec ties "PPN[1:0] always read as zeros" to the paged G-stage modes and
+    # only permits ("may") an implementation to make them read-only zero in Bare.
+    # Mask them off so either choice passes; the rest of the field still round-trips.
+    hgatp_ppn_lsb_mask = LoadImmediateStep(imm=~0x3 & ((1 << 64) - 1))
+
     # ========== hgatp: non-zero PPN only (Mode=Bare, VMID=0) ==========
-    # PPN[1:0] are read-only zero (16 KiB root alignment); expect them cleared
-    comment_hgatp_ppn = Comment(comment="hgatp: write Bare mode with non-zero PPN (PPN[1:0] ROZ)")
+    comment_hgatp_ppn = Comment(comment="hgatp: write Bare mode with non-zero PPN (PPN[1:0] ignored)")
     hgatp_ppn_val = LoadImmediateStep(imm=0x0000_000F_FFFF_FFFF)
     hgatp_ppn_write = CsrWrite(csr_name="hgatp", value=hgatp_ppn_val)
     hgatp_ppn_read = CsrRead(csr_name="hgatp")
+    hgatp_ppn_masked = Arithmetic(op="and", src1=hgatp_ppn_read, src2=hgatp_ppn_lsb_mask)
     hgatp_ppn_expected = LoadImmediateStep(imm=0x0000_000F_FFFF_FFFC)
-    assert_hgatp_ppn = AssertEqual(src1=hgatp_ppn_read, src2=hgatp_ppn_expected)
+    assert_hgatp_ppn = AssertEqual(src1=hgatp_ppn_masked, src2=hgatp_ppn_expected)
 
     # ========== hgatp: non-zero VMID and PPN (Mode=Bare) ==========
-    comment_hgatp_both = Comment(comment="hgatp: write Bare mode with non-zero VMID and PPN (PPN[1:0] ROZ)")
+    comment_hgatp_both = Comment(comment="hgatp: write Bare mode with non-zero VMID and PPN (PPN[1:0] ignored)")
     hgatp_both_val = LoadImmediateStep(imm=0x003F_FFFF_FFFF_FFFF)
     hgatp_both_write = CsrWrite(csr_name="hgatp", value=hgatp_both_val)
     hgatp_both_read = CsrRead(csr_name="hgatp")
+    hgatp_both_masked = Arithmetic(op="and", src1=hgatp_both_read, src2=hgatp_ppn_lsb_mask)
     hgatp_both_expected = LoadImmediateStep(imm=0x003F_FFFF_FFFF_FFFC)
-    assert_hgatp_both = AssertEqual(src1=hgatp_both_read, src2=hgatp_both_expected)
+    assert_hgatp_both = AssertEqual(src1=hgatp_both_masked, src2=hgatp_both_expected)
 
     return TestScenario.from_steps(
         id="25",
@@ -555,18 +563,81 @@ def SID_HPBVMS_033():
             hgatp_vmid_write,
             hgatp_vmid_read,
             assert_hgatp_vmid,
+            hgatp_ppn_lsb_mask,
             comment_hgatp_ppn,
             hgatp_ppn_val,
             hgatp_ppn_write,
             hgatp_ppn_read,
+            hgatp_ppn_masked,
             hgatp_ppn_expected,
             assert_hgatp_ppn,
             comment_hgatp_both,
             hgatp_both_val,
             hgatp_both_write,
             hgatp_both_read,
+            hgatp_both_masked,
             hgatp_both_expected,
             assert_hgatp_both,
+        ],
+    )
+
+
+@hypervisor_paging_csr_scenario
+def SID_HPBVMS_033_paged_ppn_roz():
+    """
+    Companion to SID_HPBVMS_033, which runs with hgatp.MODE=Bare where
+    PPN[1:0] behaviour is implementation-defined and therefore masked off.
+
+    norm:hgatp_ppn_op -- for the paged schemes (Sv32x4/Sv39x4/Sv48x4/Sv57x4)
+    the root page table is 16 KiB and must be 16-KiB aligned, so "in these
+    modes, the lowest two bits of the PPN in hgatp always read as zeros".
+    That is unconditional, so it can be asserted.
+
+    The environment already programmed a paged G-stage, so hgatp holds a legal
+    paged MODE and an aligned root PPN. Rather than writing a MODE that the
+    implementation may not support (a write to hgatp with an unsupported MODE
+    is WARL, not ignored, so the MODE could land anywhere), set PPN[1:0] on the
+    value already there: the readback must come back bit for bit identical.
+
+    Pseudocode:
+    orig = CsrRead(csr_name="hgatp")            # paged MODE, PPN[1:0] already 0
+    lsb = LoadImmediateStep(imm=0x3)
+    dirty = Arithmetic(op="or", src1=orig, src2=lsb)
+    CsrWrite(csr_name="hgatp", value=dirty)
+    readback = CsrRead(csr_name="hgatp")
+    AssertEqual(src1=readback, src2=orig)       # PPN[1:0] read as zero
+    """
+    comment_orig = Comment(comment="hgatp: read the paged-mode value established by the environment")
+    orig = CsrRead(csr_name="hgatp")
+
+    comment_dirty = Comment(comment="hgatp: set PPN[1:0]; the paged modes require them to read back as zero")
+    lsb = LoadImmediateStep(imm=0x3)
+    dirty = Arithmetic(op="or", src1=orig, src2=lsb)
+    write = CsrWrite(csr_name="hgatp", value=dirty)
+    readback = CsrRead(csr_name="hgatp")
+    # Equality over the whole register: PPN[1:0] must have dropped and nothing
+    # else may have moved, which also leaves hgatp holding its original value.
+    assert_roz = AssertEqual(src1=readback, src2=orig)
+
+    return TestScenario.from_steps(
+        id="25",
+        name="SID_HPBVMS_033_paged_ppn_roz",
+        description="With a paged hgatp MODE, writes to hgatp.PPN[1:0] read back as zero (16 KiB root PT alignment)",
+        env=TestEnvCfg(
+            priv_modes=[PrivilegeMode.S],
+            virtualized=[True],
+            paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+            g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+        ),
+        steps=[
+            comment_orig,
+            orig,
+            comment_dirty,
+            lsb,
+            dirty,
+            write,
+            readback,
+            assert_roz,
         ],
     )
 
@@ -1517,7 +1588,7 @@ def SID_HPBVMS_043():
     # --- PBMTE=1: non-zero PBMT in a VS-stage leaf PTE is honoured ---
     CsrWrite(csr_name="menvcfg", set_mask=1<<62)
     CsrWrite(csr_name="henvcfg", set_mask=1<<62)
-    SupervisorCode(code=[Arithmetic(op="hfence.gvma"), Arithmetic(op="hfence.vvma")])
+    SupervisorCode(code=[Arithmetic(op="hfence.gvma", src1=0, src2=0), Arithmetic(op="hfence.vvma", src1=0, src2=0)])
     mem_ok = Memory(size=0x1000, flags=..., leaf_gleaf_flags=..., modify=True)
     pbmt_nc = LoadImmediateStep(imm=1<<61)
     WritePTE(memory=mem_ok, level=PteLevel.LEAF,
@@ -1526,7 +1597,7 @@ def SID_HPBVMS_043():
 
     # --- PBMTE=0: the same PTE now has reserved bits set -> page fault ---
     CsrWrite(csr_name="henvcfg", clear_mask=1<<62)
-    SupervisorCode(code=[Arithmetic(op="hfence.vvma")])
+    SupervisorCode(code=[Arithmetic(op="hfence.vvma", src1=0, src2=0)])
     mem_bad = Memory(size=0x1000, flags=..., leaf_gleaf_flags=..., modify=True)
     WritePTE(memory=mem_bad, level=PteLevel.LEAF,
              src=Arithmetic(op="or", src1=ReadPTE(memory=mem_bad, level=PteLevel.LEAF), src2=pbmt_nc))
@@ -1544,7 +1615,7 @@ def SID_HPBVMS_043():
     # menvcfg.PBMTE change needs HFENCE.GVMA rs1=x0,rs2=x0; henvcfg.PBMTE needs
     # HFENCE.VVMA rs1=x0,rs2=x0. Both are HS-mode instructions.
     comment_fence_on = Comment(comment="Synchronize the altered interpretation of PTE PBMT fields")
-    fence_on = SupervisorCode(code=[comment_fence_on, Arithmetic(op="hfence.gvma"), Arithmetic(op="hfence.vvma")])
+    fence_on = SupervisorCode(code=[comment_fence_on, Arithmetic(op="hfence.gvma", src1=0, src2=0), Arithmetic(op="hfence.vvma", src1=0, src2=0)])
 
     mem_ok = Memory(size=0x1000, flags=rw_flags, leaf_gleaf_flags=rw_flags, modify=True)
     pbmt_nc = LoadImmediateStep(imm=PBMT_NC)
@@ -1558,7 +1629,7 @@ def SID_HPBVMS_043():
     comment_off = Comment(comment="Clear henvcfg.PBMTE - VS-stage translation behaves as though Svpbmt were not implemented")
     disable_henvcfg = CsrWrite(csr_name="henvcfg", clear_mask=PBMTE_BIT)
     comment_fence_off = Comment(comment="Synchronize the altered interpretation of VS-stage PTE PBMT fields")
-    fence_off = SupervisorCode(code=[comment_fence_off, Arithmetic(op="hfence.vvma")])
+    fence_off = SupervisorCode(code=[comment_fence_off, Arithmetic(op="hfence.vvma", src1=0, src2=0)])
 
     mem_bad = Memory(size=0x1000, flags=rw_flags, leaf_gleaf_flags=rw_flags, modify=True)
     read_bad = ReadPTE(memory=mem_bad, level=PteLevel.LEAF)

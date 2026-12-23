@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Optional, Union
+from typing import Optional
 
 from coretp.rv_enums import Extension, Category, OperandType, Xlen
 from coretp.isa.arch import RvArch
@@ -12,7 +12,6 @@ from .instructions import ALL_INSTRS
 # extensions implied by other extension.
 IMPLIED_EXTENSIONS = {
     Extension.G: Extension.I | Extension.M | Extension.A | Extension.F | Extension.D | Extension.ZICSR | Extension.ZIFENCEI,
-    Extension.ZKT: Extension.ZKR | Extension.ZKN | Extension.ZKS,
     Extension.ZK: Extension.ZKR | Extension.ZKN | Extension.ZKS,
     Extension.ZKN: Extension.ZBKB | Extension.ZBKC | Extension.ZBKX | Extension.ZKNE | Extension.ZKND | Extension.ZKNH,
     Extension.ZKS: Extension.ZBKB | Extension.ZBKC | Extension.ZBKX | Extension.ZKSED | Extension.ZKSH,
@@ -39,12 +38,9 @@ class InstructionCatalog:
     A queryable catalog of all supported RISC-V instructions.
     """
 
-    def __init__(self, isa: Union[str, RvArch]):
+    def __init__(self, isa: RvArch):
         self._instructions: list[InstructionDef] = ALL_INSTRS
-        if isinstance(isa, str):
-            self.isa = RvArch.from_str(isa)
-        else:
-            self.isa = isa
+        self.isa = isa
         self.isa.extensions = expand_implied_extensions(self.isa.extensions)
 
         def matching_instr(i: InstructionDef) -> bool:
@@ -82,6 +78,7 @@ class InstructionCatalog:
         source_type: Optional[OperandType] = None,
         exclude_extensions: Optional[Extension] = None,
         xlen: Optional[Xlen] = None,
+        exclude_operand_type: Optional[OperandType] = None,
     ) -> list[Instruction]:
         """
         filter list of instructions by extension, category,
@@ -94,6 +91,7 @@ class InstructionCatalog:
         :param destination_type: Type of destination operand supported. E.g. OperandType.FPR
         :param source_type: Type of source operand supported. E.g. OperandType.FPR
         :param exclude_extensions: Extensions to exclude
+        :param exclude_operand_type: Exclude instructions with a source or destination operand of this type. E.g. OperandType.VEC
         """
         predicates = []
 
@@ -115,6 +113,8 @@ class InstructionCatalog:
             predicates.append(lambda i: not (i.extension & exclude_extensions))
         if xlen is not None:
             predicates.append(lambda i: i.xlen == xlen)
+        if exclude_operand_type is not None:
+            predicates.append(lambda i: not any(op.type == exclude_operand_type for op in [*i.source, i.destination] if op is not None))
         if not predicates:
             instruction_defintions = self._instructions
         else:

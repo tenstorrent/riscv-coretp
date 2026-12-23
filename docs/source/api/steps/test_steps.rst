@@ -19,12 +19,12 @@ Memory Operations
    :undoc-members:
    :show-inheritance:
 
-.. autoclass:: coretp.step.memory.PMP
+.. autoclass:: coretp.step.memory.PmpSpec
    :members:
    :undoc-members:
    :show-inheritance:
 
-.. autoclass:: coretp.step.memory.PMA
+.. autoclass:: coretp.step.memory.PmaSpec
    :members:
    :undoc-members:
    :show-inheritance:

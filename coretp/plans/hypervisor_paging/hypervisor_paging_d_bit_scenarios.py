@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from coretp import TestPlan, TestScenario, TestEnvCfg
-from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PmpAttribute, PteLevel, ExceptionHandlerMode
+from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, Extension, PteLevel, ExceptionHandlerMode
 from coretp.step import (
     TestStep,
     Memory,
@@ -18,7 +18,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     Comment,
     Directive,
     ModifyPte,
@@ -33,7 +32,6 @@ from coretp.step import (
     ConditionalBlock,
     System,
     SetWaitTimeout,
-    RequestPmpRegion,
     HLoad,
     HXLoad,
     HStore,
@@ -70,13 +68,30 @@ _AD_VARIANT_CONFIG = {
 
 
 def _d_bit_check_steps(mem_or_cp, pte_level=PteLevel.LEAF, g_level=None, label=""):
-    """Helper: read PTE, verify D=0, return (steps_list, d_mask_ref)."""
+    """Helper: clear D in the PTE, read it back, verify D=0, return (steps_list, d_mask_ref).
+
+    The page is generated with D clear, but a scenario body can run more than once (--repeat_times):
+    the Store/AMO of the previous pass leaves D set. Clearing it (and fencing both stages so no TLB
+    entry still caches D=1) gives every pass the same starting state.
+    """
+    original = ReadPTE(memory=mem_or_cp, level=pte_level, g_level=g_level)
+    keep_mask = LoadImmediateStep(imm=~(1 << 7) & 0xFFFFFFFFFFFFFFFF)
+    cleared = Arithmetic(op="and", src1=original, src2=keep_mask)
+    write = WritePTE(memory=mem_or_cp, level=pte_level, g_level=g_level, src=cleared)
+    # x0/x0: flush every address and ASID/VMID (an Arithmetic hfence gets random operands and only fences one VA)
+    fence = SupervisorCode(code=[Directive(directive="hfence.vvma x0, x0\nhfence.gvma x0, x0")])
     read = ReadPTE(memory=mem_or_cp, level=pte_level, g_level=g_level)
     d_mask = LoadImmediateStep(imm=1 << 7)
     and_op = Arithmetic(op="and", src1=read, src2=d_mask)
     zero = LoadImmediateStep(imm=0)
     assert_zero = AssertEqual(src1=and_op, src2=zero)
     return [
+        Comment(comment=f"Clear D in {label} PTE so a repeated pass starts from D=0"),
+        original,
+        keep_mask,
+        cleared,
+        write,
+        fence,
         Comment(comment=f"Verify D bit is initially 0 in {label} PTE"),
         read,
         d_mask,

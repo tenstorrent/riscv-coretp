@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 # SPDX-License-Identifier: Apache-2.0
 
+from typing import Callable
+
 from coretp import TestPlan, TestScenario, TestEnvCfg
 from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, PteLevel
 from coretp.step import (
@@ -23,6 +25,7 @@ from coretp.step import (
     AssertEqual,
     AssertNotEqual,
     MemAccess,
+    MachineCode,
 )
 
 from . import paging_scenario
@@ -1474,8 +1477,8 @@ def SID_PBVMS_032_sfence_vma_invalidate_asid():
     mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE, modify=True)
 
     comment_2 = Comment(comment="Set ASID=A1, access MUTs")
-    clear_asid1 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000)
-    set_asid1 = CsrWrite(csr_name="satp", set_mask=0x1 << 44)
+    clear_asid1 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000, direct_write=True)
+    set_asid1 = CsrWrite(csr_name="satp", set_mask=0x1 << 44, direct_write=True)
     load_a1 = Load(memory=mem)
 
     comment_3 = Comment(comment="Modify PTE to introduce fault (clear Read bit)")
@@ -1485,14 +1488,14 @@ def SID_PBVMS_032_sfence_vma_invalidate_asid():
     write_leaf = WritePTE(memory=mem, level=PteLevel.LEAF, src=clear_read)
 
     comment_4 = Comment(comment="Set ASID=A2, SFENCE.VMA with ASID=A1")
-    clear_asid2 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000)
-    set_asid2 = CsrWrite(csr_name="satp", set_mask=0x2 << 44)
+    clear_asid2 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000, direct_write=True)
+    set_asid2 = CsrWrite(csr_name="satp", set_mask=0x2 << 44, direct_write=True)
     asid = LoadImmediateStep(imm=0x1)
     sfence_asid = Arithmetic(op="sfence.vma", src1=0, src2=asid)
 
     comment_5 = Comment(comment="Set ASID=A1, access should fault")
-    clear_asid1_again = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000)
-    set_asid1_again = CsrWrite(csr_name="satp", set_mask=0x1 << 44)
+    clear_asid1_again = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000, direct_write=True)
+    set_asid1_again = CsrWrite(csr_name="satp", set_mask=0x1 << 44, direct_write=True)
     assert_fault = AssertException(cause=ExceptionCause.LOAD_PAGE_FAULT, code=[Load(memory=mem)])
 
     # RETURN PTE
@@ -1523,15 +1526,11 @@ def SID_PBVMS_032_sfence_vma_invalidate_asid():
             clear_read,
             write_leaf,
             comment_4,
-            set_asid2,
-            asid,
-            sfence_asid,
-            comment_5,
             clear_asid2,
             set_asid2,
             asid,
             sfence_asid,
-            comment_6,
+            comment_5,
             clear_asid1_again,
             set_asid1_again,
             assert_fault,
@@ -1653,8 +1652,8 @@ def SID_PBVMS_034_sfence_vma_invalidate_va_asid():
     mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE, exclude_flags=PageFlags.GLOBAL, modify=True)
 
     comment_2 = Comment(comment="Set ASID=A1, access MUTs")
-    clear_asid1 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000)
-    set_asid1 = CsrWrite(csr_name="satp", set_mask=0x1 << 44)
+    clear_asid1 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000, direct_write=True)
+    set_asid1 = CsrWrite(csr_name="satp", set_mask=0x1 << 44, direct_write=True)
     load_a1 = Load(memory=mem)
 
     comment_3 = Comment(comment="Modify PTE to introduce fault (clear Read bit)")
@@ -1664,15 +1663,15 @@ def SID_PBVMS_034_sfence_vma_invalidate_va_asid():
     write_leaf = WritePTE(memory=mem, level=PteLevel.LEAF, src=clear_read)
 
     comment_4 = Comment(comment="Set ASID=A2, SFENCE.VMA with VA+ASID=A1")
-    clear_asid2 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000)
-    set_asid2 = CsrWrite(csr_name="satp", set_mask=0x2 << 44)
+    clear_asid2 = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000, direct_write=True)
+    set_asid2 = CsrWrite(csr_name="satp", set_mask=0x2 << 44, direct_write=True)
     va = LoadImmediateStep(imm=mem)
     asid = LoadImmediateStep(imm=0x1)
     sfence_va_asid = Arithmetic(op="sfence.vma", src1=va, src2=asid)
 
     comment_5 = Comment(comment="Set ASID=A1, access should fault")
-    clear_asid1_again = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000)
-    set_asid1_again = CsrWrite(csr_name="satp", set_mask=0x1 << 44)
+    clear_asid1_again = CsrWrite(csr_name="satp", clear_mask=0xFFFF00000000000, direct_write=True)
+    set_asid1_again = CsrWrite(csr_name="satp", set_mask=0x1 << 44, direct_write=True)
     assert_fault = AssertException(cause=ExceptionCause.LOAD_PAGE_FAULT, code=[Load(memory=mem)])
 
     comment_6 = Comment(comment="Modify leaf PTE to re-add READ bit")
@@ -2282,4 +2281,105 @@ def SID_PBVMS_046_mprv_no_affect_fetch():
             mem_u,
             load_u,
         ],
+    )
+
+
+def retargeted_page_steps(fence: Callable[[Memory], list[TestStep]]) -> list[TestStep]:
+    """
+    Cache the translation of non-global page A, point A's leaf PTE at page B's frame, run ``fence(A)``
+    and check that a load from A reads B. A translation the fence missed still reads A. A's PTE is restored
+    afterwards so the scenario can repeat.
+    """
+    flags = PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY
+    mem_a = Memory(size=0x1000, flags=flags, exclude_flags=PageFlags.GLOBAL, modify=True)
+    mem_b = Memory(size=0x1000, flags=flags, exclude_flags=PageFlags.GLOBAL, modify=True)
+    val_a = LoadImmediateStep(imm=0xAAAA)
+    val_b = LoadImmediateStep(imm=0xBBBB)
+    pte_a = ReadPTE(memory=mem_a, level=PteLevel.LEAF)
+    pte_b = ReadPTE(memory=mem_b, level=PteLevel.LEAF)
+    load_a = Load(memory=mem_a, op="ld")
+    return [
+        mem_a,
+        mem_b,
+        val_a,
+        val_b,
+        Store(memory=mem_b, value=val_b, op="sd"),
+        Comment(comment="Store to A caches its translation, then A's leaf PTE is pointed at B"),
+        Store(memory=mem_a, value=val_a, op="sd"),
+        pte_a,
+        pte_b,
+        WritePTE(memory=mem_a, level=PteLevel.LEAF, src=pte_b),
+        *fence(mem_a),
+        load_a,
+        AssertEqual(src1=load_a, src2=val_b),
+        WritePTE(memory=mem_a, level=PteLevel.LEAF, src=pte_a),
+        Arithmetic(op="sfence.vma"),
+    ]
+
+
+def asid_with_reserved_bits() -> list[TestStep]:
+    """rs2 = satp >> 44: the current ASID in bits 15:0 and satp.MODE (nonzero) in reserved bits 19:16."""
+    satp = CsrRead(csr_name="satp", direct_read=True)
+    return [satp, Arithmetic(op="srli", src1=satp, src2=44)]
+
+
+@paging_scenario
+def SID_PBVMS_047_sfence_vma_rs2_reserved_bits_ignored():
+    """
+    sfence.vma ignores rs2 bits above the implemented ASID bits (norm:sfence-vma_rs2_bits).
+
+    ``sfence.vma x0, rs2`` and ``sfence.vma va, rs2`` with rs2 = current ASID plus reserved bits set must
+    fence the current ASID (with V=1, the VS-level ASID).
+    """
+
+    def fence(rs1_va: bool):
+        def steps(mem: Memory) -> list[TestStep]:
+            rs2 = asid_with_reserved_bits()
+            rs1 = [LoadImmediateStep(imm=mem)] if rs1_va else []
+            return [*rs2, *rs1, Arithmetic(op="sfence.vma", src1=rs1[0] if rs1 else 0, src2=rs2[-1])]
+
+        return steps
+
+    return TestScenario.from_steps(
+        id="47",
+        name="SID_PBVMS_047_sfence_vma_rs2_reserved_bits_ignored",
+        description="sfence.vma ignores rs2 bits above the implemented ASID bits",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57]),
+        steps=[
+            Comment(comment="sfence.vma x0, rs2 with reserved rs2 bits set"),
+            *retargeted_page_steps(fence(rs1_va=False)),
+            Comment(comment="sfence.vma va, rs2 with reserved rs2 bits set"),
+            *retargeted_page_steps(fence(rs1_va=True)),
+        ],
+    )
+
+
+@paging_scenario
+def SID_PBVMS_048_sfence_vma_va_under_satp_bare():
+    """
+    sfence.vma va, x0 executed while satp.MODE is Bare invalidates the leaf translations of va cached under
+    Sv39/48/57 (norm:satp_op_sfence-vma, norm:sfence-vma_va_all_asid).
+    """
+
+    def fence(mem: Memory) -> list[TestStep]:
+        old_satp = CsrRead(csr_name="satp", direct_read=True)
+        va = LoadImmediateStep(imm=mem)
+        return [
+            MachineCode(
+                code=[
+                    old_satp,
+                    CsrWrite(csr_name="satp", value=0, direct_write=True),
+                    va,
+                    Arithmetic(op="sfence.vma", src1=va, src2=0),
+                    CsrWrite(csr_name="satp", value=old_satp, direct_write=True),
+                ]
+            )
+        ]
+
+    return TestScenario.from_steps(
+        id="48",
+        name="SID_PBVMS_048_sfence_vma_va_under_satp_bare",
+        description="sfence.vma va, x0 under satp Bare invalidates translations cached under Sv39/48/57",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57], virtualized=[False]),
+        steps=retargeted_page_steps(fence),
     )

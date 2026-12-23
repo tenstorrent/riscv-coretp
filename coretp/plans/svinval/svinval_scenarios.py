@@ -4,6 +4,7 @@
 from coretp import TestPlan, TestScenario, TestEnvCfg
 from coretp.rv_enums import PagingMode, PageSize, PageFlags, PrivilegeMode, ExceptionCause, PteLevel
 from coretp.step import (
+    TestStep,
     Comment,
     Memory,
     Load,
@@ -24,9 +25,11 @@ from coretp.step import (
     Hart,
     HartExit,
     Directive,
+    SupervisorCode,
 )
 
 from . import svinval_scenario
+from ..paging.paging_scenarios import asid_with_reserved_bits, retargeted_page_steps
 
 
 @svinval_scenario
@@ -777,5 +780,498 @@ def SID_SVINVAL_15_sinval_vma_opcode_x0_x0():
             sinval_vma,
             comment_3,
             sfence_inval_ir,
+        ],
+    )
+
+
+# HINVAL.VVMA / HINVAL.GVMA mirrors of the SINVAL.VMA scenarios above.
+# PTE-modifying scenarios run on a VS-mode (V=1) base and issue the invalidation from HS-mode.
+
+W_BIT = 1 << 2
+TVM_BIT = 1 << 20  # mstatus.TVM
+
+
+def _vs_env() -> TestEnvCfg:
+    return TestEnvCfg(
+        paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+        g_paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57],
+        priv_modes=[PrivilegeMode.S],
+        virtualized=[True],
+        page_sizes=[PageSize.SIZE_4K],
+    )
+
+
+def _hs_env() -> TestEnvCfg:
+    return TestEnvCfg(paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57], priv_modes=[PrivilegeMode.S], virtualized=[False])
+
+
+def _gpa_shifted(mem: Memory) -> list:
+    """HINVAL.GVMA rs1 (GPA >> 2) for ``mem``: the VS leaf PTE's PPN << 10. Last step holds the value."""
+    vs_leaf_pte = ReadPTE(memory=mem, level=PteLevel.LEAF)
+    ppn_field = Arithmetic(op="srli", src1=vs_leaf_pte, src2=10)
+    ppn_mask = LoadImmediateStep(imm=0xFFFFFFFFFFF)
+    ppn = Arithmetic(op="and", src1=ppn_field, src2=ppn_mask)
+    gpa_shifted = Arithmetic(op="slli", src1=ppn, src2=10)
+    return [vs_leaf_pte, ppn_field, ppn_mask, ppn, gpa_shifted]
+
+
+def _vs_ro_mem(**kwargs) -> Memory:
+    """VS-stage read-only page (W=0), G-stage fully permissive."""
+    return Memory(
+        size=0x1000,
+        page_size=PageSize.SIZE_4K,
+        flags=PageFlags.VALID | PageFlags.READ | PageFlags.ACCESSED | PageFlags.DIRTY,
+        exclude_flags=PageFlags.WRITE,
+        leaf_gleaf_flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY,
+        modify=True,
+        **kwargs,
+    )
+
+
+def _g_ro_mem(**kwargs) -> Memory:
+    """G-stage read-only page (W=0), VS-stage fully permissive."""
+    return Memory(
+        size=0x1000,
+        page_size=PageSize.SIZE_4K,
+        flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.ACCESSED | PageFlags.DIRTY,
+        leaf_gleaf_flags=PageFlags.VALID | PageFlags.READ | PageFlags.ACCESSED | PageFlags.DIRTY,
+        leaf_gleaf_exclude_flags=PageFlags.WRITE,
+        modify_leaf=True,
+        **kwargs,
+    )
+
+
+def _set_w_steps(mem: Memory, g_stage: bool) -> tuple[list, Arithmetic]:
+    """Read the VS (or G) leaf PTE, set W, write it back. Returns (steps, copy of the original PTE)."""
+    level = PteLevel.FINAL if g_stage else PteLevel.LEAF
+    g_level = PteLevel.LEAF if g_stage else None
+    leaf_pte = ReadPTE(memory=mem, level=level, g_level=g_level)
+    original = Arithmetic(op="mv", src1=leaf_pte)
+    w_bit_mask = LoadImmediateStep(imm=W_BIT)
+    pte_with_w = Arithmetic(op="or", src1=leaf_pte, src2=w_bit_mask)
+    write_pte = WritePTE(memory=mem, src=pte_with_w, level=level, g_level=g_level)
+    return [leaf_pte, original, w_bit_mask, pte_with_w, write_pte], original
+
+
+def _pte_changed_steps(mem: Memory, original: Arithmetic, g_stage: bool) -> list:
+    level = PteLevel.FINAL if g_stage else PteLevel.LEAF
+    g_level = PteLevel.LEAF if g_stage else None
+    leaf_pte = ReadPTE(memory=mem, level=level, g_level=g_level)
+    current = Arithmetic(op="mv", src1=leaf_pte)
+    return [leaf_pte, current, AssertNotEqual(src1=original, src2=current)]
+
+
+@svinval_scenario
+def SID_SVINVAL_16_hinval_opcode_coverage_HS():
+    """
+    HINVAL.VVMA, HINVAL.GVMA with SFENCE.W.INVAL, SFENCE.INVAL.IR in HS-mode.
+    """
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE, modify=True)
+    addr = LoadImmediateStep(imm=mem)
+    one = LoadImmediateStep(imm=1)
+
+    return TestScenario.from_steps(
+        id="16",
+        name="SID_SVINVAL_16_hinval_opcode_coverage_HS",
+        description="HINVAL.VVMA, HINVAL.GVMA, SFENCE.W.INVAL, SFENCE.INVAL.IR opcode coverage in HS-mode",
+        env=_hs_env(),
+        steps=[
+            mem,
+            addr,
+            Comment(comment="SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR"),
+            Arithmetic(op="sfence.w.inval"),
+            Arithmetic(op="hinval.vvma", src1=addr, src2=0),
+            Arithmetic(op="hinval.gvma", src1=addr, src2=0),
+            Arithmetic(op="sfence.inval.ir"),
+            one,
+            AssertEqual(src1=one, src2=one),
+        ],
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_17_hinval_vvma_invalidation_sequence():
+    """
+    HINVAL.VVMA invalidation sequence:
+    1. Modify VS-stage leaf PTE of VA1 (set W)
+    2. SFENCE.W.INVAL (HS)
+    3. HINVAL.VVMA VA1 (HS)
+    4. SFENCE.INVAL.IR (HS)
+    5. Store to VA1 succeeds with updated PTE
+    """
+    mem = _vs_ro_mem()
+    store_val = LoadImmediateStep(imm=0xDEAD)
+    set_w, original = _set_w_steps(mem, g_stage=False)
+    va = LoadImmediateStep(imm=mem)
+
+    return TestScenario.from_steps(
+        id="17",
+        name="SID_SVINVAL_17_hinval_vvma_invalidation_sequence",
+        description="HINVAL.VVMA invalidation sequence with VS-stage PTE modification",
+        env=_vs_env(),
+        steps=[
+            mem,
+            Comment(comment="Load to bring the VS-stage translation into the TLB"),
+            Load(memory=mem),
+            Comment(comment="Store faults: VS-stage W=0"),
+            store_val,
+            AssertException(cause=ExceptionCause.STORE_AMO_PAGE_FAULT, code=[Store(memory=mem, value=store_val)]),
+            Comment(comment="1. Set W in the VS-stage leaf PTE"),
+            *set_w,
+            va,
+            Comment(comment="2-4. SFENCE.W.INVAL, HINVAL.VVMA, SFENCE.INVAL.IR from HS-mode"),
+            SupervisorCode(code=[Arithmetic(op="sfence.w.inval"), Arithmetic(op="hinval.vvma", src1=va, src2=0), Arithmetic(op="sfence.inval.ir")]),
+            Comment(comment="5. Store now succeeds"),
+            Store(memory=mem, value=store_val),
+            *_pte_changed_steps(mem, original, g_stage=False),
+        ],
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_18_hinval_gvma_invalidation_sequence():
+    """
+    HINVAL.GVMA invalidation sequence:
+    1. Modify G-stage leaf PTE of GPA1 (set W)
+    2. SFENCE.W.INVAL (HS)
+    3. HINVAL.GVMA GPA1>>2 (HS)
+    4. SFENCE.INVAL.IR (HS)
+    5. Store to VA1 succeeds with updated G-stage PTE
+    """
+    mem = _g_ro_mem()
+    store_val = LoadImmediateStep(imm=0xDEAD)
+    set_w, original = _set_w_steps(mem, g_stage=True)
+    gpa = _gpa_shifted(mem)
+
+    return TestScenario.from_steps(
+        id="18",
+        name="SID_SVINVAL_18_hinval_gvma_invalidation_sequence",
+        description="HINVAL.GVMA invalidation sequence with G-stage PTE modification",
+        env=_vs_env(),
+        steps=[
+            mem,
+            Comment(comment="Load to bring the two-stage translation into the TLB"),
+            Load(memory=mem),
+            Comment(comment="Store faults: G-stage W=0"),
+            store_val,
+            AssertException(cause=ExceptionCause.STORE_AMO_GUEST_PAGE_FAULT, code=[Store(memory=mem, value=store_val)]),
+            Comment(comment="1. Set W in the G-stage leaf PTE"),
+            *set_w,
+            *gpa,
+            Comment(comment="2-4. SFENCE.W.INVAL, HINVAL.GVMA, SFENCE.INVAL.IR from HS-mode (rs1 = GPA >> 2)"),
+            SupervisorCode(code=[Arithmetic(op="sfence.w.inval"), Arithmetic(op="hinval.gvma", src1=gpa[-1], src2=0), Arithmetic(op="sfence.inval.ir")]),
+            Comment(comment="5. Store now succeeds"),
+            Store(memory=mem, value=store_val),
+            *_pte_changed_steps(mem, original, g_stage=True),
+        ],
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_19_hinval_vvma_multiple_vas():
+    """
+    HINVAL.VVMA invalidation sequence with multiple VAs:
+    1. Modify VS-stage PTEs of VA1, VA2, VA3
+    2. SFENCE.W.INVAL
+    3. HINVAL.VVMA to each VA
+    4. SFENCE.INVAL.IR
+    5. Store to VA1, VA2, VA3 succeeds
+    """
+    mems = [_vs_ro_mem(or_mask=mask) for mask in ("0x1000", "0x2000", "0x4000")]
+    store_val = LoadImmediateStep(imm=0xDEAD)
+
+    steps: list = [*mems, store_val, Comment(comment="Load each VA into the TLB, store faults (VS-stage W=0)")]
+    for mem in mems:
+        steps += [Load(memory=mem), AssertException(cause=ExceptionCause.STORE_AMO_PAGE_FAULT, code=[Store(memory=mem, value=store_val)])]
+
+    steps.append(Comment(comment="1. Set W in each VS-stage leaf PTE"))
+    originals = []
+    for mem in mems:
+        set_w, original = _set_w_steps(mem, g_stage=False)
+        steps += set_w
+        originals.append(original)
+
+    vas = [LoadImmediateStep(imm=mem) for mem in mems]
+    steps += vas
+    steps.append(Comment(comment="2-4. SFENCE.W.INVAL, HINVAL.VVMA per VA, SFENCE.INVAL.IR from HS-mode"))
+    steps.append(SupervisorCode(code=[Arithmetic(op="sfence.w.inval"), *[Arithmetic(op="hinval.vvma", src1=va, src2=0) for va in vas], Arithmetic(op="sfence.inval.ir")]))
+
+    steps.append(Comment(comment="5. Stores now succeed"))
+    for mem, original in zip(mems, originals):
+        steps.append(Store(memory=mem, value=store_val))
+        steps += _pte_changed_steps(mem, original, g_stage=False)
+
+    return TestScenario.from_steps(
+        id="19",
+        name="SID_SVINVAL_19_hinval_vvma_multiple_vas",
+        description="HINVAL.VVMA invalidation sequence with multiple VAs",
+        env=_vs_env(),
+        steps=steps,
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_20_hinval_gvma_multiple_gpas():
+    """
+    HINVAL.GVMA invalidation sequence with multiple GPAs:
+    1. Modify G-stage PTEs of GPA1, GPA2, GPA3
+    2. SFENCE.W.INVAL
+    3. HINVAL.GVMA to each GPA
+    4. SFENCE.INVAL.IR
+    5. Store to VA1, VA2, VA3 succeeds
+    """
+    mems = [_g_ro_mem(or_mask=mask) for mask in ("0x1000", "0x2000", "0x4000")]
+    store_val = LoadImmediateStep(imm=0xDEAD)
+
+    steps: list = [*mems, store_val, Comment(comment="Load each VA into the TLB, store faults (G-stage W=0)")]
+    for mem in mems:
+        steps += [Load(memory=mem), AssertException(cause=ExceptionCause.STORE_AMO_GUEST_PAGE_FAULT, code=[Store(memory=mem, value=store_val)])]
+
+    steps.append(Comment(comment="1. Set W in each G-stage leaf PTE"))
+    originals = []
+    for mem in mems:
+        set_w, original = _set_w_steps(mem, g_stage=True)
+        steps += set_w
+        originals.append(original)
+
+    gpas = []
+    for mem in mems:
+        gpa = _gpa_shifted(mem)
+        steps += gpa
+        gpas.append(gpa[-1])
+    steps.append(Comment(comment="2-4. SFENCE.W.INVAL, HINVAL.GVMA per GPA, SFENCE.INVAL.IR from HS-mode"))
+    steps.append(SupervisorCode(code=[Arithmetic(op="sfence.w.inval"), *[Arithmetic(op="hinval.gvma", src1=gpa, src2=0) for gpa in gpas], Arithmetic(op="sfence.inval.ir")]))
+
+    steps.append(Comment(comment="5. Stores now succeed"))
+    for mem, original in zip(mems, originals):
+        steps.append(Store(memory=mem, value=store_val))
+        steps += _pte_changed_steps(mem, original, g_stage=True)
+
+    return TestScenario.from_steps(
+        id="20",
+        name="SID_SVINVAL_20_hinval_gvma_multiple_gpas",
+        description="HINVAL.GVMA invalidation sequence with multiple GPAs",
+        env=_vs_env(),
+        steps=steps,
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_21_hinval_non_consecutive_invalidation():
+    """
+    HINVAL.VVMA / HINVAL.GVMA invalidation with non-consecutive instructions.
+    Ensure SFENCE.W.INVAL, HINVAL.*, and SFENCE.INVAL.IR need not be consecutive.
+    """
+    vs_mem = _vs_ro_mem()
+    g_mem = _g_ro_mem()
+    store_val = LoadImmediateStep(imm=0xDEAD)
+    vs_set_w, vs_original = _set_w_steps(vs_mem, g_stage=False)
+    g_set_w, g_original = _set_w_steps(g_mem, g_stage=True)
+    va = LoadImmediateStep(imm=vs_mem)
+    gpa = _gpa_shifted(g_mem)
+
+    return TestScenario.from_steps(
+        id="21",
+        name="SID_SVINVAL_21_hinval_non_consecutive_invalidation",
+        description="HINVAL.VVMA/HINVAL.GVMA invalidation with non-consecutive instructions",
+        env=_vs_env(),
+        steps=[
+            vs_mem,
+            g_mem,
+            store_val,
+            Comment(comment="Load into the TLB, store faults (VS-stage / G-stage W=0)"),
+            Load(memory=vs_mem),
+            Load(memory=g_mem),
+            AssertException(cause=ExceptionCause.STORE_AMO_PAGE_FAULT, code=[Store(memory=vs_mem, value=store_val)]),
+            AssertException(cause=ExceptionCause.STORE_AMO_GUEST_PAGE_FAULT, code=[Store(memory=g_mem, value=store_val)]),
+            Comment(comment="1. Set W in the VS-stage and G-stage leaf PTEs"),
+            *vs_set_w,
+            *g_set_w,
+            va,
+            *gpa,
+            Comment(comment="2-4. SFENCE.W.INVAL, HINVAL.VVMA, HINVAL.GVMA, SFENCE.INVAL.IR with random ops in between"),
+            SupervisorCode(
+                code=[
+                    Arithmetic(op="sfence.w.inval"),
+                    Arithmetic(),
+                    Arithmetic(op="hinval.vvma", src1=va, src2=0),
+                    Arithmetic(),
+                    Arithmetic(op="hinval.gvma", src1=gpa[-1], src2=0),
+                    Arithmetic(),
+                    Arithmetic(op="sfence.inval.ir"),
+                ]
+            ),
+            Comment(comment="5. Stores now succeed"),
+            Store(memory=vs_mem, value=store_val),
+            Store(memory=g_mem, value=store_val),
+            *_pte_changed_steps(vs_mem, vs_original, g_stage=False),
+            *_pte_changed_steps(g_mem, g_original, g_stage=True),
+        ],
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_22_tvm_sfence_hinval_sfence_flow():
+    """
+    SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR in HS-mode with mstatus.TVM=1.
+    HINVAL.GVMA faults ILLEGAL_INSTRUCTION; HINVAL.VVMA, SFENCE.W.INVAL, SFENCE.INVAL.IR do not.
+    """
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE, modify=True)
+    addr = LoadImmediateStep(imm=mem)
+
+    return TestScenario.from_steps(
+        id="22",
+        name="SID_SVINVAL_22_tvm_sfence_hinval_sfence_flow",
+        description="SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR flow in HS-mode with mstatus.TVM=1",
+        env=_hs_env(),
+        steps=[
+            Comment(comment="Set mstatus.TVM=1"),
+            CsrWrite(csr_name="mstatus", set_mask=TVM_BIT),
+            mem,
+            addr,
+            Comment(comment="SFENCE.W.INVAL, HINVAL.VVMA unaffected by TVM"),
+            Arithmetic(op="sfence.w.inval"),
+            Arithmetic(op="hinval.vvma", src1=addr, src2=0),
+            Comment(comment="HINVAL.GVMA faults with TVM=1"),
+            AssertException(cause=ExceptionCause.ILLEGAL_INSTRUCTION, code=[Arithmetic(op="hinval.gvma", src1=addr, src2=0)]),
+            Comment(comment="SFENCE.INVAL.IR unaffected by TVM"),
+            Arithmetic(op="sfence.inval.ir"),
+        ],
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_23_bare_metal_sfence_hinval_sfence_flow():
+    """
+    SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR in HS-mode with paging disabled.
+    No exceptions expected.
+    """
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE, modify=True)
+    addr = LoadImmediateStep(imm=mem)
+    one = LoadImmediateStep(imm=1)
+
+    return TestScenario.from_steps(
+        id="23",
+        name="SID_SVINVAL_23_bare_metal_sfence_hinval_sfence_flow",
+        description="SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR flow in Bare Metal HS-mode",
+        env=TestEnvCfg(paging_modes=[PagingMode.DISABLED], priv_modes=[PrivilegeMode.S], virtualized=[False]),
+        steps=[
+            mem,
+            addr,
+            Arithmetic(op="sfence.w.inval"),
+            Arithmetic(op="hinval.vvma", src1=addr, src2=0),
+            Arithmetic(op="hinval.gvma", src1=addr, src2=0),
+            Arithmetic(op="sfence.inval.ir"),
+            one,
+            AssertEqual(src1=one, src2=one),
+        ],
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_24_mmode_sfence_hinval_sfence_flow():
+    """
+    SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR in M-mode.
+    No exceptions expected.
+    """
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE, modify=True)
+    addr = LoadImmediateStep(imm=mem)
+    one = LoadImmediateStep(imm=1)
+
+    return TestScenario.from_steps(
+        id="24",
+        name="SID_SVINVAL_24_mmode_sfence_hinval_sfence_flow",
+        description="SFENCE.W.INVAL -> HINVAL.VVMA -> HINVAL.GVMA -> SFENCE.INVAL.IR flow in Machine mode",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.M]),
+        steps=[
+            mem,
+            addr,
+            Arithmetic(op="sfence.w.inval"),
+            Arithmetic(op="hinval.vvma", src1=addr, src2=0),
+            Arithmetic(op="hinval.gvma", src1=addr, src2=0),
+            Arithmetic(op="sfence.inval.ir"),
+            one,
+            AssertEqual(src1=one, src2=one),
+        ],
+    )
+
+
+def _hinval_operand_combos(op: str, id: str, id_name: str):
+    """rs1/rs2 x0 vs non-x0 coverage for ``op``, each wrapped in SFENCE.W.INVAL / SFENCE.INVAL.IR."""
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE)
+    addr = LoadImmediateStep(imm=mem)
+    tag = LoadImmediateStep(imm=0x1)
+    instrs = [
+        Directive(directive=f"{op} x0, x0"),
+        Arithmetic(op=op, src1=0, src2=tag),
+        Arithmetic(op=op, src1=addr, src2=0),
+        Arithmetic(op=op, src1=addr, src2=tag),
+    ]
+    steps: list = [mem, addr, tag, Comment(comment=f"{op}: x0/x0, x0/{id_name}, addr/x0, addr/{id_name}")]
+    for instr in instrs:
+        steps += [Arithmetic(op="sfence.w.inval"), instr, Arithmetic(op="sfence.inval.ir")]
+
+    name = f"SID_SVINVAL_{id}_{op.replace('.', '_')}_opcode_rs1_rs2"
+    return TestScenario.from_steps(
+        id=id,
+        name=name,
+        description=f"{op.upper()} opcode coverage: rs1/rs2 each x0 and non-x0 ({id_name}), in HS-mode",
+        env=_hs_env(),
+        steps=steps,
+    )
+
+
+@svinval_scenario
+def SID_SVINVAL_25_hinval_vvma_opcode_rs1_rs2():
+    """
+    HINVAL.VVMA opcode coverage: rs1 in {x0, VA} x rs2 in {x0, ASID}.
+    Wrapped in SFENCE.W.INVAL / SFENCE.INVAL.IR sequence.
+    """
+    return _hinval_operand_combos("hinval.vvma", "25", "asid")
+
+
+@svinval_scenario
+def SID_SVINVAL_26_hinval_gvma_opcode_rs1_rs2():
+    """
+    HINVAL.GVMA opcode coverage: rs1 in {x0, GPA>>2} x rs2 in {x0, VMID}.
+    Wrapped in SFENCE.W.INVAL / SFENCE.INVAL.IR sequence.
+    """
+    return _hinval_operand_combos("hinval.gvma", "26", "vmid")
+
+
+@svinval_scenario
+def SID_SVINVAL_27_sinval_vma_rs2_reserved_bits_ignored():
+    """
+    sinval.vma ignores rs2 bits above the implemented ASID bits, as sfence.vma does
+    (norm:sfence-vma_rs2_bits).
+
+    ``sinval.vma x0, rs2`` and ``sinval.vma va, rs2`` with rs2 = current ASID plus reserved bits set,
+    between sfence.w.inval and sfence.inval.ir, must invalidate the current ASID (with V=1, the VS-level ASID).
+    """
+
+    def fence(rs1_va: bool):
+        def steps(mem: Memory) -> list[TestStep]:
+            rs2 = asid_with_reserved_bits()
+            rs1 = [LoadImmediateStep(imm=mem)] if rs1_va else []
+            return [
+                *rs2,
+                *rs1,
+                Arithmetic(op="sfence.w.inval"),
+                Arithmetic(op="sinval.vma", src1=rs1[0] if rs1 else 0, src2=rs2[-1]),
+                Arithmetic(op="sfence.inval.ir"),
+            ]
+
+        return steps
+
+    return TestScenario.from_steps(
+        id="27",
+        name="SID_SVINVAL_27_sinval_vma_rs2_reserved_bits_ignored",
+        description="sinval.vma ignores rs2 bits above the implemented ASID bits",
+        env=TestEnvCfg(priv_modes=[PrivilegeMode.S], paging_modes=[PagingMode.SV39, PagingMode.SV48, PagingMode.SV57]),
+        steps=[
+            Comment(comment="sinval.vma x0, rs2 with reserved rs2 bits set"),
+            *retargeted_page_steps(fence(rs1_va=False)),
+            Comment(comment="sinval.vma va, rs2 with reserved rs2 bits set"),
+            *retargeted_page_steps(fence(rs1_va=True)),
         ],
     )

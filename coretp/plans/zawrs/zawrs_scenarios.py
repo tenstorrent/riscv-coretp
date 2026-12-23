@@ -11,7 +11,6 @@ from coretp.step import (
     CodePage,
     Arithmetic,
     LoadImmediateStep,
-    LoadAddressStep,
     CsrWrite,
     CsrRead,
     AssertException,
@@ -37,6 +36,11 @@ def SID_ZAWRS_01_WRS_NTO_NO_RESERVATION():
     In M-mode or S/U Mode with TW=0
     """
     comment = Comment(comment="WRS.NTO without reservation - should not stall the hart")
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.EXECUTE)
+
+    # An SC invalidates the hart's reservation whether it succeeds or fails, so a reservation left by an
+    # earlier scenario cannot hold WRS.NTO, which has no timeout.
+    clear_reservation = MemAccess(op="sc.d", memory=mem, offset=0)
 
     # Execute WRS.NTO without any prior LR
     wrs_nto = System(instruction="wrs.nto")
@@ -51,6 +55,8 @@ def SID_ZAWRS_01_WRS_NTO_NO_RESERVATION():
         env=TestEnvCfg(),
         steps=[
             comment,
+            mem,
+            clear_reservation,
             wrs_nto,
             comment_pass,
         ],
@@ -777,6 +783,11 @@ def SID_ZAWRS_20_INTERRUPT_TAKEN_AT_WRS_NTO():
     Interrupt taken on WRS, wrs re-dispatched after servicing interrupt
     """
     comment = Comment(comment="Interrupt taken at WRS.NTO - re-dispatched after servicing")
+    mem = Memory(size=0x1000, page_size=PageSize.SIZE_4K, flags=PageFlags.VALID | PageFlags.READ | PageFlags.WRITE | PageFlags.EXECUTE)
+
+    # An SC invalidates the hart's reservation whether it succeeds or fails, so a reservation left by an
+    # earlier scenario cannot hold WRS.NTO, which has no timeout.
+    clear_reservation = MemAccess(op="sc.d", memory=mem, offset=0)
 
     wrs_nto_1 = System(instruction="wrs.nto")
     wrs_nto_2 = System(instruction="wrs.nto")
@@ -790,6 +801,8 @@ def SID_ZAWRS_20_INTERRUPT_TAKEN_AT_WRS_NTO():
         env=TestEnvCfg(),
         steps=[
             comment,
+            mem,
+            clear_reservation,
             wrs_nto_1,
             wrs_nto_2,
             comment_reflow,

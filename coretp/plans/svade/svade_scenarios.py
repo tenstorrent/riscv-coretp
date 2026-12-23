@@ -17,7 +17,6 @@ from coretp.step import (
     AssertNotEqual,
     Call,
     LoadImmediateStep,
-    LoadAddressStep,
     ModifyPte,
     MemAccess,
     Directive,

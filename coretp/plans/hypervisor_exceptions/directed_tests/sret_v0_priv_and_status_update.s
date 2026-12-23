@@ -22,14 +22,14 @@
 ;#test.summary    V=0 -- SPV=0, SPP=1, landing at HS -- because that is where the fields SRET
 ;#test.summary    just wrote are readable at all:
 ;#test.summary
-;#test.summary      1. syscall 0xf0001002 leaves the guest for HS (V=0)
+;#test.summary      1. syscall OS_SWITCH_TO_SUPER leaves the guest for HS (V=0)
 ;#test.summary      2. at HS, program SPV=0, SPP=1, SPIE and SIE, and sepc = the next
 ;#test.summary         instruction
 ;#test.summary      3. SRET, and read hstatus back -- succeeding at all proves V=0, which is
 ;#test.summary         the SPV=0 half of the privilege rule, and reaching the instruction
 ;#test.summary         proves pc=sepc
 ;#test.summary      4. check SPV=0, SPP=0, SPIE=1, SIE=<the SPIE that went in>
-;#test.summary      5. syscall 0xf0001004 returns to the test
+;#test.summary      5. syscall OS_RETURN_TO_TEST_MODE returns to the test
 ;#test.summary
 ;#test.summary    Both polarities of SPIE are run, so SIE is seen to follow SPIE rather than
 ;#test.summary    to hold whatever it already had.
@@ -45,8 +45,7 @@
 # s register, so it survives the trip out of the guest.
 .macro HV_EXCURSION routine
     la s11, \routine
-    li x31, 0xf0001002                      # to HS (V=0); continues at hv_hs_entry
-    ecall
+    OS_SWITCH_TO_SUPER  # to HS (V=0); continues at hv_hs_entry
 .endm
 
 test_setup:
@@ -68,7 +67,7 @@ test_cleanup:
     ;#test_passed()
 
 #####################
-# The V=0 half of the test. Syscall 0xf0001002 clears mstatus.MPV and lands at the base of
+# The V=0 half of the test. Syscall OS_SWITCH_TO_SUPER clears mstatus.MPV and lands at the base of
 # .code_super_0 -- not back at the ecall -- so the whole HS-mode side lives on this page,
 # entered through s11.
 #####################
@@ -120,14 +119,12 @@ hv_hs_entry:
 hv_status_spie1:
     HV_SRET_SELF 1, 0
     HV_CHECK_STATUS 1
-    li x31, 0xf0001004                      # back to the test's own mode
-    ecall
+    OS_RETURN_TO_TEST_MODE  # back to the test's own mode
 
 hv_status_spie0:
     HV_SRET_SELF 0, 1
     HV_CHECK_STATUS 0
-    li x31, 0xf0001004
-    ecall
+    OS_RETURN_TO_TEST_MODE
 
 hv_fail:
     ;#test_failed()

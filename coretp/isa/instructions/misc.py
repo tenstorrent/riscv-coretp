@@ -514,9 +514,9 @@ fcvt_bf16_s = InstructionDef(
     extension=Extension.ZFBFMIN,
     xlen=Xlen.XLEN32,
     category=Category.CAST,
-    destination=OperandSlot("rd", OperandType.GPR),
+    destination=OperandSlot("rd", OperandType.FPR),
     source=[
-        OperandSlot("rs1", OperandType.GPR),
+        OperandSlot("rs1", OperandType.FPR),
     ],
     formatter="fcvt.bf16.s {rd}, {rs1}",
 )
@@ -527,9 +527,9 @@ fcvt_s_bf16 = InstructionDef(
     extension=Extension.ZFBFMIN,
     xlen=Xlen.XLEN32,
     category=Category.CAST,
-    destination=OperandSlot("rd", OperandType.GPR),
+    destination=OperandSlot("rd", OperandType.FPR),
     source=[
-        OperandSlot("rs1", OperandType.GPR),
+        OperandSlot("rs1", OperandType.FPR),
     ],
     formatter="fcvt.s.bf16 {rd}, {rs1}",
 )
@@ -726,10 +726,8 @@ amocas_q = InstructionDef(
     source=[
         OperandSlot(name="rs1", type=OperandType.GPR),
         OperandSlot(name="rs2", type=OperandType.GPR),
-        OperandSlot(name="aq", type=OperandType.GPR),
-        OperandSlot(name="rl", type=OperandType.GPR),
     ],
-    formatter="amocas.q {rd} {rs1} {rs2} {aq} {rl}",
+    formatter="amocas.q {rd}, {rs2}, ({rs1})",
 )
 
 
@@ -738,14 +736,12 @@ c_fld = InstructionDef(
     extension=Extension.C | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.LOAD,
-    destination=None,
+    destination=OperandSlot(name="rd_p", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rd_p", type=OperandType.GPR),
         OperandSlot(name="rs1_p", type=OperandType.GPR),
-        OperandSlot(name="c_uimm8lo", type=OperandType.GPR),
-        OperandSlot(name="c_uimm8hi", type=OperandType.GPR),
+        OperandSlot(name="c_uimm8", type=OperandType.IMM),
     ],
-    formatter="c.fld {rd_p} {rs1_p} {c_uimm8lo} {c_uimm8hi}",
+    formatter="c.fld {rd_p}, {c_uimm8}({rs1_p})",
 )
 
 
@@ -754,12 +750,11 @@ c_fldsp = InstructionDef(
     extension=Extension.C | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.LOAD,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="c_uimm9sphi", type=OperandType.GPR),
-        OperandSlot(name="c_uimm9splo", type=OperandType.GPR),
+        OperandSlot(name="c_uimm9sp", type=OperandType.IMM),
     ],
-    formatter="c.fldsp {rd} {c_uimm9sphi} {c_uimm9splo}",
+    formatter="c.fldsp {rd}, {c_uimm9sp}(sp)",
 )
 
 
@@ -771,11 +766,10 @@ c_fsd = InstructionDef(
     destination=None,
     source=[
         OperandSlot(name="rs1_p", type=OperandType.GPR),
-        OperandSlot(name="rs2_p", type=OperandType.GPR),
-        OperandSlot(name="c_uimm8lo", type=OperandType.GPR),
-        OperandSlot(name="c_uimm8hi", type=OperandType.GPR),
+        OperandSlot(name="rs2_p", type=OperandType.FPR),
+        OperandSlot(name="c_uimm8", type=OperandType.IMM),
     ],
-    formatter="c.fsd {rs1_p} {rs2_p} {c_uimm8lo} {c_uimm8hi}",
+    formatter="c.fsd {rs2_p}, {c_uimm8}({rs1_p})",
 )
 
 
@@ -786,10 +780,10 @@ c_fsdsp = InstructionDef(
     category=Category.STORE,
     destination=None,
     source=[
-        OperandSlot(name="c_rs2", type=OperandType.GPR),
-        OperandSlot(name="c_uimm9sp_s", type=OperandType.GPR),
+        OperandSlot(name="c_rs2", type=OperandType.FPR),
+        OperandSlot(name="c_uimm9sp_s", type=OperandType.IMM),
     ],
-    formatter="c.fsdsp {c_rs2} {c_uimm9sp_s}",
+    formatter="c.fsdsp {c_rs2}, {c_uimm9sp_s}(sp)",
 )
 
 
@@ -798,14 +792,12 @@ c_flw = InstructionDef(
     extension=Extension.C | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.LOAD,
-    destination=None,
+    destination=OperandSlot(name="rd_p", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rd_p", type=OperandType.GPR),
         OperandSlot(name="rs1_p", type=OperandType.GPR),
-        OperandSlot(name="c_uimm7lo", type=OperandType.GPR),
-        OperandSlot(name="c_uimm7hi", type=OperandType.GPR),
+        OperandSlot(name="c_uimm7", type=OperandType.IMM),
     ],
-    formatter="c.flw {rd_p} {rs1_p} {c_uimm7lo} {c_uimm7hi}",
+    formatter="c.flw {rd_p}, {c_uimm7}({rs1_p})",
 )
 
 
@@ -814,12 +806,11 @@ c_flwsp = InstructionDef(
     extension=Extension.C | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.LOAD,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="c_uimm8sphi", type=OperandType.GPR),
-        OperandSlot(name="c_uimm8splo", type=OperandType.GPR),
+        OperandSlot(name="c_uimm8sp", type=OperandType.IMM),
     ],
-    formatter="c.flwsp {rd} {c_uimm8sphi} {c_uimm8splo}",
+    formatter="c.flwsp {rd}, {c_uimm8sp}(sp)",
 )
 
 
@@ -831,11 +822,10 @@ c_fsw = InstructionDef(
     destination=None,
     source=[
         OperandSlot(name="rs1_p", type=OperandType.GPR),
-        OperandSlot(name="rs2_p", type=OperandType.GPR),
-        OperandSlot(name="c_uimm7lo", type=OperandType.GPR),
-        OperandSlot(name="c_uimm7hi", type=OperandType.GPR),
+        OperandSlot(name="rs2_p", type=OperandType.FPR),
+        OperandSlot(name="c_uimm7", type=OperandType.IMM),
     ],
-    formatter="c.fsw {rs1_p} {rs2_p} {c_uimm7lo} {c_uimm7hi}",
+    formatter="c.fsw {rs2_p}, {c_uimm7}({rs1_p})",
 )
 
 
@@ -846,10 +836,10 @@ c_fswsp = InstructionDef(
     category=Category.STORE,
     destination=None,
     source=[
-        OperandSlot(name="c_rs2", type=OperandType.GPR),
-        OperandSlot(name="c_uimm8sp_s", type=OperandType.GPR),
+        OperandSlot(name="c_rs2", type=OperandType.FPR),
+        OperandSlot(name="c_uimm8sp_s", type=OperandType.IMM),
     ],
-    formatter="c.fswsp {c_rs2} {c_uimm8sp_s}",
+    formatter="c.fswsp {c_rs2}, {c_uimm8sp_s}(sp)",
 )
 
 
@@ -858,12 +848,11 @@ fcvt_d_h = InstructionDef(
     extension=Extension.ZFH | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.CAST,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fcvt.d.h {rd} {rs1} {rm}",
+    formatter="fcvt.d.h {rd}, {rs1}",
 )
 
 
@@ -872,12 +861,11 @@ fcvt_h_d = InstructionDef(
     extension=Extension.ZFH | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.CAST,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fcvt.h.d {rd} {rs1} {rm}",
+    formatter="fcvt.h.d {rd}, {rs1}",
 )
 
 
@@ -888,9 +876,9 @@ fcvtmod_w_d = InstructionDef(
     category=Category.CAST,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fcvtmod.w.d {rd} {rs1}",
+    formatter="fcvtmod.w.d {rd}, {rs1}, rtz",
 )
 
 
@@ -901,10 +889,10 @@ fleq_d = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fleq.d {rd} {rs1} {rs2}",
+    formatter="fleq.d {rd}, {rs1}, {rs2}",
 )
 
 
@@ -913,11 +901,9 @@ fli_d = InstructionDef(
     extension=Extension.ZFA | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
-    source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-    ],
-    formatter="fli.d {rd} {rs1}",
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
+    source=[],
+    formatter="fli.d {rd}, 1.0",
 )
 
 
@@ -928,10 +914,10 @@ fltq_d = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fltq.d {rd} {rs1} {rs2}",
+    formatter="fltq.d {rd}, {rs1}, {rs2}",
 )
 
 
@@ -940,12 +926,12 @@ fmaxm_d = InstructionDef(
     extension=Extension.ZFA | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fmaxm.d {rd} {rs1} {rs2}",
+    formatter="fmaxm.d {rd}, {rs1}, {rs2}",
 )
 
 
@@ -954,12 +940,12 @@ fminm_d = InstructionDef(
     extension=Extension.ZFA | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fminm.d {rd} {rs1} {rs2}",
+    formatter="fminm.d {rd}, {rs1}, {rs2}",
 )
 
 
@@ -970,9 +956,9 @@ fmvh_x_d = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fmvh.x.d {rd} {rs1}",
+    formatter="fmvh.x.d {rd}, {rs1}",
 )
 
 
@@ -981,12 +967,12 @@ fmvp_d_x = InstructionDef(
     extension=Extension.ZFA | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
         OperandSlot(name="rs1", type=OperandType.GPR),
         OperandSlot(name="rs2", type=OperandType.GPR),
     ],
-    formatter="fmvp.d.x {rd} {rs1} {rs2}",
+    formatter="fmvp.d.x {rd}, {rs1}, {rs2}",
 )
 
 
@@ -995,12 +981,11 @@ fround_d = InstructionDef(
     extension=Extension.ZFA | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fround.d {rd} {rs1} {rm}",
+    formatter="fround.d {rd}, {rs1}",
 )
 
 
@@ -1009,12 +994,11 @@ froundnx_d = InstructionDef(
     extension=Extension.ZFA | Extension.D,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="froundnx.d {rd} {rs1} {rm}",
+    formatter="froundnx.d {rd}, {rs1}",
 )
 
 
@@ -1025,10 +1009,10 @@ fleq_h = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fleq.h {rd} {rs1} {rs2}",
+    formatter="fleq.h {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1037,11 +1021,9 @@ fli_h = InstructionDef(
     extension=Extension.ZFH | Extension.ZFA,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
-    source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-    ],
-    formatter="fli.h {rd} {rs1}",
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
+    source=[],
+    formatter="fli.h {rd}, 1.0",
 )
 
 
@@ -1052,10 +1034,10 @@ fltq_h = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fltq.h {rd} {rs1} {rs2}",
+    formatter="fltq.h {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1064,12 +1046,12 @@ fmaxm_h = InstructionDef(
     extension=Extension.ZFH | Extension.ZFA,
     xlen=Xlen.XLEN32,
     category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fmaxm.h {rd} {rs1} {rs2}",
+    formatter="fmaxm.h {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1078,12 +1060,12 @@ fminm_h = InstructionDef(
     extension=Extension.ZFH | Extension.ZFA,
     xlen=Xlen.XLEN32,
     category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fminm.h {rd} {rs1} {rs2}",
+    formatter="fminm.h {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1092,12 +1074,11 @@ fround_h = InstructionDef(
     extension=Extension.ZFH | Extension.ZFA,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fround.h {rd} {rs1} {rm}",
+    formatter="fround.h {rd}, {rs1}",
 )
 
 
@@ -1106,12 +1087,11 @@ froundnx_h = InstructionDef(
     extension=Extension.ZFH | Extension.ZFA,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="froundnx.h {rd} {rs1} {rm}",
+    formatter="froundnx.h {rd}, {rs1}",
 )
 
 
@@ -1122,10 +1102,10 @@ fleq_s = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fleq.s {rd} {rs1} {rs2}",
+    formatter="fleq.s {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1134,11 +1114,9 @@ fli_s = InstructionDef(
     extension=Extension.ZFA | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
-    source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-    ],
-    formatter="fli.s {rd} {rs1}",
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
+    source=[],
+    formatter="fli.s {rd}, 1.0",
 )
 
 
@@ -1149,10 +1127,10 @@ fltq_s = InstructionDef(
     category=Category.FLOAT,
     destination=OperandSlot(name="rd", type=OperandType.GPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fltq.s {rd} {rs1} {rs2}",
+    formatter="fltq.s {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1161,12 +1139,12 @@ fmaxm_s = InstructionDef(
     extension=Extension.ZFA | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fmaxm.s {rd} {rs1} {rs2}",
+    formatter="fmaxm.s {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1175,12 +1153,12 @@ fminm_s = InstructionDef(
     extension=Extension.ZFA | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.LOGIC,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rs2", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
+        OperandSlot(name="rs2", type=OperandType.FPR),
     ],
-    formatter="fminm.s {rd} {rs1} {rs2}",
+    formatter="fminm.s {rd}, {rs1}, {rs2}",
 )
 
 
@@ -1189,12 +1167,11 @@ fround_s = InstructionDef(
     extension=Extension.ZFA | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="fround.s {rd} {rs1} {rm}",
+    formatter="fround.s {rd}, {rs1}",
 )
 
 
@@ -1203,12 +1180,11 @@ froundnx_s = InstructionDef(
     extension=Extension.ZFA | Extension.F,
     xlen=Xlen.XLEN32,
     category=Category.FLOAT,
-    destination=OperandSlot(name="rd", type=OperandType.GPR),
+    destination=OperandSlot(name="rd", type=OperandType.FPR),
     source=[
-        OperandSlot(name="rs1", type=OperandType.GPR),
-        OperandSlot(name="rm", type=OperandType.GPR),
+        OperandSlot(name="rs1", type=OperandType.FPR),
     ],
-    formatter="froundnx.s {rd} {rs1} {rm}",
+    formatter="froundnx.s {rd}, {rs1}",
 )
 
 
@@ -1550,6 +1526,9 @@ rdinstret = InstructionDef(
     formatter="rdinstret {rd}",
 )
 
+# Not offered by the catalog, which has no RV32-only marker (Xlen.XLEN32 means RV32 and up):
+# fmvh.x.d, fmvp.d.x, c.flw, c.flwsp, c.fsw, c.fswsp are RV32-only.
+# amocas.q needs even-numbered rd/rs2 register pairs, which operand slots can't express.
 misc_instrs = (
     [
         amoadd_b,
@@ -1573,16 +1552,11 @@ misc_instrs = (
         amoxor_b,
         amoxor_h,
         amocas_d,
-        amocas_q,
         amocas_w,
         c_fld,
         c_fldsp,
         c_fsd,
         c_fsdsp,
-        c_flw,
-        c_flwsp,
-        c_fsw,
-        c_fswsp,
         cm_jalt,
         cm_mva01s,
         cm_mvsa01,
@@ -1608,8 +1582,6 @@ misc_instrs = (
         fltq_d,
         fmaxm_d,
         fminm_d,
-        fmvh_x_d,
-        fmvp_d_x,
         fround_d,
         froundnx_d,
         fence_i,
